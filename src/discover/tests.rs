@@ -570,9 +570,8 @@ fn present_null_user_invocable_skip_is_parse_error_with_path() {
 
 #[test]
 fn present_tilde_hyphen_user_invocable_skip_is_parse_error_with_path() {
-    // Parse already covers `user-invocable: ~`. Host peel tests used
-    // snake_case `user_invocable: null` only. Agentskills hyphen + YAML
-    // null alias must still peel parse_error + path + canonical key.
+    // Parse already covers `user-invocable: ~`. The skip detail names
+    // that YAML key. Snake-case `user_invocable: null` is a different test.
     let root = tempfile::tempdir().expect("tmp");
     let extra = root.path().join("extra");
     let pkg = extra.join("demo");
@@ -599,8 +598,10 @@ fn present_tilde_hyphen_user_invocable_skip_is_parse_error_with_path() {
     assert_eq!(skip.path, skill_md);
     assert_eq!(skip.name.as_deref(), Some("demo"));
     assert!(
-        skip.detail.contains("user_invocable") && skip.detail.contains("boolean"),
-        "hyphen present-null must peel the canonical bool name: {}",
+        skip.detail.contains("user-invocable")
+            && skip.detail.contains("boolean")
+            && !skip.detail.contains("user_invocable"),
+        "hyphen present-null must name the YAML key: {}",
         skip.detail
     );
 
@@ -614,8 +615,10 @@ fn present_tilde_hyphen_user_invocable_skip_is_parse_error_with_path() {
         miss.error
     );
     assert!(
-        miss.error.contains("user_invocable") && miss.error.contains("boolean"),
-        "load peel must name the canonical bool: {}",
+        miss.error.contains("user-invocable")
+            && miss.error.contains("boolean")
+            && !miss.error.contains("user_invocable"),
+        "load peel must name the YAML key: {}",
         miss.error
     );
     let peel = serde_json::to_value(&miss).expect("ser");
@@ -638,8 +641,10 @@ fn present_tilde_hyphen_user_invocable_skip_is_parse_error_with_path() {
     assert_eq!(vmiss.error_kind, "parse_error");
     assert_eq!(vmiss.path.as_deref(), Some(skill_md.as_path()));
     assert!(
-        vmiss.error.contains("user_invocable") && vmiss.error.contains("boolean"),
-        "validate peel must name the canonical bool: {}",
+        vmiss.error.contains("user-invocable")
+            && vmiss.error.contains("boolean")
+            && !vmiss.error.contains("user_invocable"),
+        "validate peel must name the YAML key: {}",
         vmiss.error
     );
 }
@@ -718,9 +723,8 @@ fn present_null_disable_model_invocation_skip_is_parse_error_with_path() {
 #[test]
 fn present_tilde_hyphen_disable_model_invocation_skip_is_parse_error_with_path() {
     // Parse already covers `disable-model-invocation` as a hyphen key.
-    // Host peel tests used snake_case `disable_model_invocation: null`
-    // only. Agentskills hyphen + YAML null alias must still peel
-    // parse_error + path + the canonical snake name.
+    // The skip detail names that YAML key. Snake-case input is a
+    // different test.
     let root = tempfile::tempdir().expect("tmp");
     let extra = root.path().join("extra");
     let pkg = extra.join("demo");
@@ -747,8 +751,10 @@ fn present_tilde_hyphen_disable_model_invocation_skip_is_parse_error_with_path()
     assert_eq!(skip.path, skill_md);
     assert_eq!(skip.name.as_deref(), Some("demo"));
     assert!(
-        skip.detail.contains("disable_model_invocation") && skip.detail.contains("boolean"),
-        "hyphen present-null must peel the canonical bool name: {}",
+        skip.detail.contains("disable-model-invocation")
+            && skip.detail.contains("boolean")
+            && !skip.detail.contains("disable_model_invocation"),
+        "hyphen present-null must name the YAML key: {}",
         skip.detail
     );
 
@@ -762,8 +768,10 @@ fn present_tilde_hyphen_disable_model_invocation_skip_is_parse_error_with_path()
         miss.error
     );
     assert!(
-        miss.error.contains("disable_model_invocation") && miss.error.contains("boolean"),
-        "load peel must name the canonical bool: {}",
+        miss.error.contains("disable-model-invocation")
+            && miss.error.contains("boolean")
+            && !miss.error.contains("disable_model_invocation"),
+        "load peel must name the YAML key: {}",
         miss.error
     );
     let peel = serde_json::to_value(&miss).expect("ser");
@@ -786,8 +794,10 @@ fn present_tilde_hyphen_disable_model_invocation_skip_is_parse_error_with_path()
     assert_eq!(vmiss.error_kind, "parse_error");
     assert_eq!(vmiss.path.as_deref(), Some(skill_md.as_path()));
     assert!(
-        vmiss.error.contains("disable_model_invocation") && vmiss.error.contains("boolean"),
-        "validate peel must name the canonical bool: {}",
+        vmiss.error.contains("disable-model-invocation")
+            && vmiss.error.contains("boolean")
+            && !vmiss.error.contains("disable_model_invocation"),
+        "validate peel must name the YAML key: {}",
         vmiss.error
     );
 }
