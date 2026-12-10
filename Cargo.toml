@@ -31,7 +31,8 @@ thiserror = "2"
 unicode-normalization = "0.1"
 
 [dev-dependencies]
-proptest = "1"
+# 1.12.0 sets rust-version 1.88 and rand 0.10. This crate stays on 1.85.
+proptest = ">=1.11.0, <1.12.0"
 serde_json = "1"
 tempfile = "3"
 
