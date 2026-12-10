@@ -5750,6 +5750,29 @@ fn validate_path_strict_rejects_unknown_frontmatter_key() {
 }
 
 #[test]
+fn validate_path_strict_suggests_a_one_edit_key() {
+    let root = tempfile::tempdir().expect("tmp");
+    let pkg = root.path().join("demo");
+    fs::create_dir_all(&pkg).expect("mkdir");
+    fs::write(
+        pkg.join("SKILL.md"),
+        "---\nname: demo\ndescription: d\nlicnse: MIT\n---\nbody\n",
+    )
+    .expect("write");
+    let report = validate_path_with_options(&pkg.join("SKILL.md"), true);
+    assert!(!report.ok, "strict must reject licnse");
+    let err = report.errors.join(" ");
+    assert!(
+        err.contains("unknown frontmatter key: licnse") && err.contains("did you mean license?"),
+        "{err}"
+    );
+    assert!(
+        !err.contains("invalid YAML"),
+        "a close key is still not invalid YAML: {err}"
+    );
+}
+
+#[test]
 fn validate_path_strict_rejects_two_unknown_frontmatter_keys() {
     let root = tempfile::tempdir().expect("tmp");
     let pkg = root.path().join("demo");

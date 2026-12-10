@@ -99,6 +99,36 @@ fn frontmatter_key_is_close(unknown: &str, field: &str) -> bool {
     frontmatter_keys_one_edit(&unknown_folded, &field_folded)
 }
 
+/// One known field within a single edit of `unknown`, or the same
+/// field with only case or underscore differences. Two matches stay
+/// silent so the caller does not guess.
+pub(crate) fn suggest_known_frontmatter_key(unknown: &str) -> Option<&'static str> {
+    const KEYS: &[&str] = &[
+        "name",
+        "description",
+        "license",
+        "compatibility",
+        "metadata",
+        "allowed-tools",
+        "triggers",
+        "argument-hint",
+        "when-to-use",
+        "user-invocable",
+        "disable-model-invocation",
+    ];
+    let mut hint: Option<&'static str> = None;
+    for key in KEYS {
+        if !frontmatter_key_is_close(unknown, key) {
+            continue;
+        }
+        if hint.is_some() {
+            return None;
+        }
+        hint = Some(key);
+    }
+    hint
+}
+
 /// Unicode-scalar Levenshtein distance of exactly one.
 fn frontmatter_keys_one_edit(a: &str, b: &str) -> bool {
     let a: Vec<char> = a.chars().collect();
