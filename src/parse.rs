@@ -396,7 +396,9 @@ pub fn sanitize_skill_package_name(name: &str) -> Result<String, ParseError> {
                 }
                 prev_hyphen = true;
                 out.push('-');
-            } else {
+            } else if is_skill_name_char(ch) {
+                // `İ`.to_lowercase() is `i` plus a combining dot. The dot
+                // is not a package-name character, so drop it.
                 prev_hyphen = false;
                 out.push(ch);
             }
@@ -2533,6 +2535,7 @@ Use pdftotext.
             ("a--b", "a-b"),
             ("a  b", "a-b"),
             ("a_b", "a-b"),
+            ("İstanbul", "istanbul"),
         ];
         for (input, expect) in cases {
             let got = sanitize_skill_package_name(input).unwrap_or_else(|e| panic!("{input}: {e}"));
