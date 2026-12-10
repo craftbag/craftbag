@@ -369,6 +369,55 @@ pub fn validate_skill_name(name: &str) -> Result<(), ParseError> {
     Ok(())
 }
 
+/// Map a free-form title onto a package name.
+///
+/// Spaces and `_` `.` `/` `\` become hyphens. Unicode letters stay after
+/// NFKC and lowercase. The result is at most 64 characters and passes
+/// [`validate_skill_name`]. `craftbag new` still requires a name that
+/// is already valid. Callers sanitize, then pass that name to `new`.
+pub fn sanitize_skill_package_name(name: &str) -> Result<String, ParseError> {
+    let nfkc = normalize_skill_name(name.trim());
+    let mut out = String::with_capacity(nfkc.len().min(SKILL_NAME_MAX_CHARS * 4));
+    let mut prev_hyphen = false;
+    for c in nfkc.chars() {
+        let mapped: String = match c {
+            '-' | ' ' | '_' | '.' | '/' | '\\' => "-".to_owned(),
+            _ if c.is_uppercase() => c.to_lowercase().collect(),
+            _ if c.is_alphanumeric() => c.to_string(),
+            _ => String::new(),
+        };
+        for ch in mapped.chars() {
+            if out.chars().count() >= SKILL_NAME_MAX_CHARS {
+                break;
+            }
+            if ch == '-' {
+                if out.is_empty() || prev_hyphen {
+                    continue;
+                }
+                prev_hyphen = true;
+                out.push('-');
+            } else {
+                prev_hyphen = false;
+                out.push(ch);
+            }
+        }
+        if out.chars().count() >= SKILL_NAME_MAX_CHARS {
+            break;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        return Err(ParseError::InvalidYaml(
+            "skill name must be lowercase alphanumeric (Unicode, NFKC) and hyphens after sanitize"
+                .to_owned(),
+        ));
+    }
+    validate_skill_name(&out)?;
+    Ok(out)
+}
+
 /// True when `name` is only `a-z0-9-`.
 ///
 /// Call after [`validate_skill_name`]. Hyphen edges and consecutive
@@ -1756,8 +1805,8 @@ fn unescape_double_quoted(inner: &str) -> String {
 mod tests {
     use super::{
         HYPHEN_BOOL_KEYS, is_known_frontmatter_key, parse_frontmatter, parse_skill,
-        peek_frontmatter_name, skill_name_matches_directory, split_frontmatter,
-        unknown_frontmatter_keys, validate_skill_name,
+        peek_frontmatter_name, sanitize_skill_package_name, skill_name_matches_directory,
+        split_frontmatter, unknown_frontmatter_keys, validate_skill_name,
     };
     use crate::error::ParseError;
     use crate::skill::SKILL_DESCRIPTION_MAX_CHARS;
@@ -2465,6 +2514,39 @@ Use pdftotext.
         assert!(validate_skill_name("").is_err());
         let long = "a".repeat(crate::skill::SKILL_NAME_MAX_CHARS + 1);
         assert!(validate_skill_name(&long).is_err());
+    }
+
+    #[test]
+    fn sanitize_skill_package_name_maps_titles() {
+        let cases = [
+            ("FIFO Delete", "fifo-delete"),
+            ("Café Notes", "café-notes"),
+            ("ｆｏｏ", "foo"),
+            ("PDF処理", "pdf処理"),
+            ("a--b", "a-b"),
+            ("a  b", "a-b"),
+            ("a_b", "a-b"),
+        ];
+        for (input, expect) in cases {
+            let got = sanitize_skill_package_name(input).unwrap_or_else(|e| panic!("{input}: {e}"));
+            assert_eq!(got, expect, "{input}");
+            validate_skill_name(&got).unwrap_or_else(|e| panic!("{input} -> {got}: {e}"));
+            assert!(!got.starts_with('-') && !got.ends_with('-'), "{got}");
+        }
+        for bad in ["!!!", "", "   "] {
+            let err = sanitize_skill_package_name(bad).expect_err(bad);
+            assert!(err.to_string().contains("after sanitize"), "{bad}: {err}");
+        }
+        let long = "A".repeat(crate::skill::SKILL_NAME_MAX_CHARS + 8);
+        let cut = sanitize_skill_package_name(&long).expect("long title");
+        assert_eq!(cut.chars().count(), crate::skill::SKILL_NAME_MAX_CHARS);
+        assert!(cut.chars().all(|c| c == 'a'), "{cut}");
+        validate_skill_name(&cut).expect("cut name");
+        let hyphens = "a-".repeat(40);
+        let cut_h = sanitize_skill_package_name(&hyphens).expect("hyphen cut");
+        assert_eq!(cut_h, "a-".repeat(31) + "a");
+        assert!(!cut_h.ends_with('-') && !cut_h.starts_with('-'));
+        validate_skill_name(&cut_h).expect("hyphen cut validates");
     }
 
     #[test]

@@ -68,8 +68,8 @@ pub use miss::{
     unknown_or_skipped_skill_named,
 };
 pub use parse::{
-    normalize_skill_name, parse_skill, skill_name_is_ascii_policy, skill_name_matches_directory,
-    skill_names_equal, validate_skill_name,
+    normalize_skill_name, parse_skill, sanitize_skill_package_name, skill_name_is_ascii_policy,
+    skill_name_matches_directory, skill_names_equal, validate_skill_name,
 };
 pub use sections::{
     CHARS_PER_TOKEN, SkillOutline, SkillSection, SkillSectionMeta, WHOLE_BODY_CHEAPER_TOKENS,
