@@ -327,9 +327,17 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                 let _ = writeln!(io::stderr(), "{miss}");
                 writeln_stdout(&serde_json::to_string_pretty(&miss).map_err(|e| e.to_string())?)?;
                 Ok(ExitCode::from(1))
-            } else {
+            } else if json {
                 for e in &report.errors {
                     let _ = writeln!(io::stderr(), "{e}");
+                }
+                Ok(ExitCode::from(1))
+            } else {
+                // JSON keeps `path` on its own field and stderr equal to
+                // `error`. Text mode names the file on the same line.
+                let shown = craftbag::sanitize_error_token(&report.path.display().to_string());
+                for e in &report.errors {
+                    let _ = writeln!(io::stderr(), "{shown}: {e}");
                 }
                 Ok(ExitCode::from(1))
             }
