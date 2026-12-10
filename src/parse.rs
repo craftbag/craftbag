@@ -10,9 +10,9 @@ use crate::skill::{
     SKILL_COMPATIBILITY_MAX_CHARS, SKILL_DESCRIPTION_MAX_CHARS, SKILL_NAME_MAX_CHARS, Skill,
 };
 
-/// Hyphen YAML spelling and the snake name hosts peel from parse errors.
-/// Parse arms look up this table; never pass the raw YAML `key` into
-/// [`require_bool_yaml`].
+/// Hyphen YAML spelling and the snake field stored on `Skill`.
+/// Parse errors name the YAML key from the file. List and why JSON keep
+/// the snake field. Do not pass the snake name into [`require_bool_yaml`].
 const HYPHEN_BOOL_KEYS: &[(&str, &str)] = &[
     ("user-invocable", "user_invocable"),
     ("disable-model-invocation", "disable_model_invocation"),
@@ -854,7 +854,7 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                 if let Some(canon) = canonical_bool_yaml_key(key) {
                     assign_parsed_bool(
                         canon,
-                        require_bool_yaml(canon, &block)?,
+                        require_bool_yaml(key, &block)?,
                         &mut user_invocable,
                         &mut disable_model_invocation,
                     );
@@ -1017,11 +1017,11 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                         if !list_follows {
                             assign_parsed_bool(
                                 canon,
-                                require_bool_yaml(canon, &value)?,
+                                require_bool_yaml(key, &value)?,
                                 &mut user_invocable,
                                 &mut disable_model_invocation,
                             );
-                            reject_nested_key_after_value(canon, "a boolean", &mut lines)?;
+                            reject_nested_key_after_value(key, "a boolean", &mut lines)?;
                         }
                     } else if key == "author" && value.is_empty() {
                         if peek_indented_nested_key(&mut lines).is_some() {
@@ -1668,14 +1668,15 @@ fn parse_bool_yaml(value: &str) -> Option<bool> {
 
 /// Present bool key with empty / null / garbage is an error, not the
 /// omitted default. Same rule as MCP present-null.
-/// `canon` is the table snake name, never the raw YAML key.
-fn require_bool_yaml(canon: &str, value: &str) -> Result<bool, ParseError> {
+/// `key` is the YAML key from the file, not the Rust field name.
+fn require_bool_yaml(key: &str, value: &str) -> Result<bool, ParseError> {
     parse_bool_yaml(value).ok_or_else(|| {
+        let shown_key = crate::sanitize_error_token(key);
         let shown = crate::sanitize_error_token(value);
         if shown.trim().is_empty() {
-            ParseError::InvalidYaml(format!("{canon} value is empty"))
+            ParseError::InvalidYaml(format!("{shown_key} value is empty"))
         } else {
-            ParseError::InvalidYaml(format!("{canon} must be a boolean, got: {shown}"))
+            ParseError::InvalidYaml(format!("{shown_key} must be a boolean, got: {shown}"))
         }
     })
 }
@@ -2771,11 +2772,11 @@ body
         let empty_bool =
             parse_skill("---\nname: kept\ndescription: d\nuser-invocable:\n---\nbody\n")
                 .expect_err("bool");
+        let empty_bool_msg = empty_bool.to_string();
         assert!(
-            empty_bool
-                .to_string()
-                .contains("user_invocable value is empty"),
-            "{empty_bool}"
+            empty_bool_msg.contains("user-invocable value is empty")
+                && !empty_bool_msg.contains("user_invocable"),
+            "{empty_bool_msg}"
         );
     }
 
@@ -2983,10 +2984,39 @@ body
 
         let flag = parse_skill("---\nname: kept\ndescription: d\nuser-invocable: y\n---\nbody\n")
             .expect_err("bool keys do not take the letter");
+        let flag_msg = flag.to_string();
         assert!(
-            flag.to_string()
-                .contains("user_invocable must be a boolean, got: y"),
-            "{flag}"
+            flag_msg.contains("user-invocable must be a boolean, got: y")
+                && !flag_msg.contains("user_invocable"),
+            "{flag_msg}"
+        );
+        let empty_flag =
+            parse_skill("---\nname: kept\ndescription: d\nuser-invocable:\n---\nbody\n")
+                .expect_err("empty bool key");
+        let empty_flag_msg = empty_flag.to_string();
+        assert!(
+            empty_flag_msg.contains("user-invocable value is empty")
+                && !empty_flag_msg.contains("user_invocable"),
+            "{empty_flag_msg}"
+        );
+        let disable = parse_skill(
+            "---\nname: kept\ndescription: d\ndisable-model-invocation: y\n---\nbody\n",
+        )
+        .expect_err("disable letter");
+        let disable_msg = disable.to_string();
+        assert!(
+            disable_msg.contains("disable-model-invocation must be a boolean, got: y")
+                && !disable_msg.contains("disable_model_invocation"),
+            "{disable_msg}"
+        );
+        let empty_disable =
+            parse_skill("---\nname: kept\ndescription: d\ndisable-model-invocation:\n---\nbody\n")
+                .expect_err("empty disable key");
+        let empty_disable_msg = empty_disable.to_string();
+        assert!(
+            empty_disable_msg.contains("disable-model-invocation value is empty")
+                && !empty_disable_msg.contains("disable_model_invocation"),
+            "{empty_disable_msg}"
         );
         let trigger = parse_skill("---\nname: kept\ndescription: d\ntriggers: y\n---\nbody\n")
             .expect("a trigger may be the letter");
@@ -3445,10 +3475,11 @@ user-invocable: false
 body
 ";
         let err = parse_skill(flagged).expect_err("bool does not swallow a nested key");
+        let err_msg = err.to_string();
         assert!(
-            err.to_string()
-                .contains("user_invocable must be a boolean, got: note: internal only"),
-            "{err}"
+            err_msg.contains("user-invocable must be a boolean, got: note: internal only")
+                && !err_msg.contains("user_invocable"),
+            "{err_msg}"
         );
         let flagged_next = "\
 ---
@@ -3460,10 +3491,12 @@ user-invocable: false
 body
 ";
         let err = parse_skill(flagged_next).expect_err("indented bool key must not vanish");
+        let err_msg = err.to_string();
         assert!(
-            err.to_string()
-                .contains("user_invocable must be a boolean, got: disable-model-invocation: true"),
-            "{err}"
+            err_msg
+                .contains("user-invocable must be a boolean, got: disable-model-invocation: true")
+                && !err_msg.contains("user_invocable"),
+            "{err_msg}"
         );
 
         let meta = "\
@@ -4814,11 +4847,10 @@ real body
     }
 
     #[test]
-    fn hyphen_bool_errors_use_table_snake_not_raw_yaml_key() {
+    fn hyphen_bool_errors_name_the_yaml_key_not_the_rust_field() {
         // Production table is the lock: a new hyphen/snake bool pair
-        // must land here and in both parse arms. A match arm that
-        // passes the raw YAML `key` into require_bool_yaml fails the
-        // hyphen-not-in-message check.
+        // must land here and in both parse arms. The error names the
+        // YAML key from the file. The snake name stays on `Skill`.
         for &(hyphen, snake) in HYPHEN_BOOL_KEYS {
             assert_ne!(hyphen, snake, "alias pair must differ");
             assert!(
@@ -4829,12 +4861,8 @@ real body
             let scalar = format!("---\nname: demo\ndescription: d\n{hyphen}: maybe\n---\nbody\n");
             let err = parse_skill(&scalar).expect_err(&scalar).to_string();
             assert!(
-                err.contains(snake) && err.contains("boolean"),
-                "scalar garbage must peel {snake}: {err}"
-            );
-            assert!(
-                !err.contains(hyphen),
-                "scalar must not leak raw YAML key {hyphen}: {err}"
+                err.contains(hyphen) && err.contains("boolean") && !err.contains(snake),
+                "scalar garbage must name {hyphen}, not {snake}: {err}"
             );
 
             let empty_block = format!("---\nname: demo\ndescription: d\n{hyphen}: |\n---\nbody\n");
@@ -4842,12 +4870,8 @@ real body
                 .expect_err(&empty_block)
                 .to_string();
             assert!(
-                err.contains(snake),
-                "empty block scalar must peel {snake}: {err}"
-            );
-            assert!(
-                !err.contains(hyphen),
-                "empty block must not leak raw YAML key {hyphen}: {err}"
+                err.contains(hyphen) && !err.contains(snake),
+                "empty block scalar must name {hyphen}, not {snake}: {err}"
             );
 
             let garbage_block =
@@ -4856,12 +4880,8 @@ real body
                 .expect_err(&garbage_block)
                 .to_string();
             assert!(
-                err.contains(snake) && err.contains("boolean"),
-                "garbage block scalar must peel {snake}, not stay omitted default: {err}"
-            );
-            assert!(
-                !err.contains(hyphen),
-                "garbage block must not leak raw YAML key {hyphen}: {err}"
+                err.contains(hyphen) && err.contains("boolean") && !err.contains(snake),
+                "garbage block scalar must name {hyphen}, not {snake}: {err}"
             );
 
             // Opposite of the omitted default so assignment cannot hide.
@@ -4987,9 +5007,10 @@ real body
                 let msg = err.to_string();
                 assert!(
                     matches!(err, ParseError::InvalidYaml(_))
-                        && msg.contains(snake)
-                        && msg.contains("boolean"),
-                    "hostile block must peel {snake}: {msg}"
+                        && msg.contains(hyphen)
+                        && msg.contains("boolean")
+                        && !msg.contains(snake),
+                    "hostile block must name {hyphen}, not {snake}: {msg}"
                 );
                 assert_eq!(
                     msg.lines().count(),
@@ -5005,8 +5026,8 @@ real body
                     "em dash must not leak from block bool: {msg:?}"
                 );
                 assert!(
-                    !msg.contains(hyphen),
-                    "hostile {style} block must not leak raw YAML key {hyphen}: {msg}"
+                    msg.contains("yes?no-maybe"),
+                    "hostile {style} block must sanitize the value in place: {msg}"
                 );
             }
         }
