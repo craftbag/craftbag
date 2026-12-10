@@ -7863,6 +7863,50 @@ fn new_names_the_file_blocking_the_package_directory() {
     assert!(file.is_file(), "--dir file must stay a file");
 }
 
+// Hosted Windows still creates the file after an icacls read-only
+// grant, because an admin ACE remains. Mode 0555 is what makes open fail.
+#[cfg(unix)]
+struct AllowCreate<'a>(&'a std::path::Path);
+
+#[cfg(unix)]
+impl Drop for AllowCreate<'_> {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = fs::metadata(self.0) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = fs::set_permissions(self.0, perms);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn new_names_the_file_when_the_package_dir_is_not_writable() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().expect("root");
+    let package = root.path().join("demo");
+    fs::create_dir(&package).expect("mkdir");
+    let _restore = AllowCreate(&package);
+    let mut perms = fs::metadata(&package).expect("meta").permissions();
+    perms.set_mode(0o555);
+    fs::set_permissions(&package, perms).expect("chmod");
+    let skill_md = package.join("SKILL.md");
+    let (_home, mut cmd) = bin();
+    let out = cmd
+        .args(["new", "demo", "--dir"])
+        .arg(root.path())
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&skill_md.display().to_string()),
+        "new must name SKILL.md when create fails: {stderr}"
+    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn new_refuses_package_symlink_outside_collection_root() {

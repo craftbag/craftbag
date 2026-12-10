@@ -504,12 +504,12 @@ fn write_new_skill(raw_name: &str, dir: Option<&std::path::Path>) -> Result<Exit
                 craftbag::sanitize_error_token(&skill_md.display().to_string())
             ));
         }
-        Err(err) => return Err(err.to_string()),
+        Err(err) => return Err(new_io_error(&skill_md, &err)),
     };
     if let Err(err) = std::io::Write::write_all(&mut file, body.as_bytes()) {
         drop(file);
         let _ = std::fs::remove_file(&skill_md);
-        return Err(craftbag::sanitize_error_token(&err.to_string()));
+        return Err(new_io_error(&skill_md, &err));
     }
     writeln_stdout(&craftbag::sanitize_error_token(
         &skill_md.display().to_string(),
@@ -539,6 +539,14 @@ fn package_symlink_escapes(root: &std::path::Path, package: &std::path::Path) ->
     Some(format!(
         "package directory escapes collection root: {shown}"
     ))
+}
+
+fn new_io_error(path: &std::path::Path, err: &std::io::Error) -> String {
+    let shown = craftbag::sanitize_error_token(&path.display().to_string());
+    format!(
+        "{shown}: {}",
+        craftbag::sanitize_error_token(&err.to_string())
+    )
 }
 
 fn file_blocking_create(path: &std::path::Path) -> Option<std::path::PathBuf> {
