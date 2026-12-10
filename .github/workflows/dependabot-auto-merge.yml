@@ -58,7 +58,7 @@ jobs:
             ' >/dev/null; then
               sha=true
             fi
-          elif printf '%s' "$PREV" | grep -Eq '^[0-9a-f]{40}$'; then
+          elif grep -Eq '^[0-9a-f]{40}$' <<< "$PREV"; then
             sha=true
           fi
           echo "sha=${sha}" >> "$GITHUB_OUTPUT"
