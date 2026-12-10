@@ -23,10 +23,9 @@ use clap::{Parser, Subcommand};
 use craftbag::{
     DiscoveryOptions, FormatOptions, ListFormat, LoadView, SkillSource, SkillSummary, discover,
     find_skill_by_name, format_available_skills_xml, format_catalog, format_list_tsv,
-    format_load_view, format_skip_tsv, format_watch_dirs, format_why_text, normalize_skill_name,
-    parse_list_format, present_disabled_vendors, progressive_budgets,
-    unknown_or_skipped_skill_named, validate_path_with_options, validate_skill_name, watch_dirs,
-    watch_host_skips, why,
+    format_load_view, format_skip_tsv, format_watch_dirs, format_why_text, parse_list_format,
+    present_disabled_vendors, progressive_budgets, unknown_or_skipped_skill_named,
+    validate_path_with_options, watch_dirs, watch_host_skips, why, write_skill_package,
 };
 
 #[derive(Parser)]
@@ -441,12 +440,6 @@ fn write_empty_tree_note(cwd: &std::path::Path, opts: &DiscoveryOptions) {
 }
 
 fn write_new_skill(raw_name: &str, dir: Option<&std::path::Path>) -> Result<ExitCode, String> {
-    let name = normalize_skill_name(raw_name);
-    match validate_skill_name(&name) {
-        Ok(()) => {}
-        Err(craftbag::ParseError::InvalidYaml(msg)) => return Err(msg),
-        Err(err) => return Err(err.to_string()),
-    }
     if let Some(path) = dir {
         refuse_new_dir(path)?;
     }
@@ -456,108 +449,11 @@ fn write_new_skill(raw_name: &str, dir: Option<&std::path::Path>) -> Result<Exit
         Some(path) => cwd.join(path),
         None => cwd.join(".agents").join("skills"),
     };
-    let package = root.join(&name);
-    if let Some(err) = package_symlink_escapes(&root, &package) {
-        return Err(err);
-    }
-    let skill_md = package.join("SKILL.md");
-    let skill_md_lower = package.join("skill.md");
-    if skill_md.exists() || skill_md_lower.exists() {
-        let shown = if skill_md.exists() {
-            skill_md
-        } else {
-            skill_md_lower
-        };
-        return Err(format!(
-            "skill already exists: {}",
-            craftbag::sanitize_error_token(&shown.display().to_string())
-        ));
-    }
-    std::fs::create_dir_all(&package).map_err(|err| {
-        // io::Error does not name the path. Windows reports
-        // AlreadyExists (os error 183) when a parent component is a
-        // file. Unix reports NotADirectory. Either way, name that file.
-        if let Some(blocked) = file_blocking_create(&package) {
-            let shown = craftbag::sanitize_error_token(&blocked.display().to_string());
-            return format!("not a directory: {shown}");
-        }
-        let shown = craftbag::sanitize_error_token(&package.display().to_string());
-        format!(
-            "{shown}: {}",
-            craftbag::sanitize_error_token(&err.to_string())
-        )
-    })?;
-    // Quote the name. Unquoted YAML 1.1 booleans (`y`, `n`, `on`, `off`)
-    // and null are rejected even when the directory name is legal.
-    let body = format!(
-        "---\nname: \"{name}\"\ndescription: Describe when to use this skill.\n---\n\n# {name}\n\nInstructions for the agent.\n"
-    );
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&skill_md);
-    let mut file = match file {
-        Ok(file) => file,
-        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(format!(
-                "skill already exists: {}",
-                craftbag::sanitize_error_token(&skill_md.display().to_string())
-            ));
-        }
-        Err(err) => return Err(new_io_error(&skill_md, &err)),
-    };
-    if let Err(err) = std::io::Write::write_all(&mut file, body.as_bytes()) {
-        drop(file);
-        let _ = std::fs::remove_file(&skill_md);
-        return Err(new_io_error(&skill_md, &err));
-    }
+    let skill_md = write_skill_package(&root, raw_name, "Describe when to use this skill.")?;
     writeln_stdout(&craftbag::sanitize_error_token(
         &skill_md.display().to_string(),
     ))?;
     Ok(ExitCode::SUCCESS)
-}
-
-/// A package directory symlink whose target is outside the collection
-/// root would make `new` write that target's `SKILL.md`.
-fn package_symlink_escapes(root: &std::path::Path, package: &std::path::Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(package).ok()?;
-    if !meta.file_type().is_symlink() {
-        return None;
-    }
-    let Some(root_c) = root.canonicalize().ok() else {
-        let shown = craftbag::sanitize_error_token(&package.display().to_string());
-        return Some(format!(
-            "package directory escapes collection root: {shown}"
-        ));
-    };
-    // A dangling link fails closed in create_dir_all. Do not invent a target.
-    let pkg_c = package.canonicalize().ok()?;
-    if pkg_c.starts_with(&root_c) {
-        return None;
-    }
-    let shown = craftbag::sanitize_error_token(&package.display().to_string());
-    Some(format!(
-        "package directory escapes collection root: {shown}"
-    ))
-}
-
-fn new_io_error(path: &std::path::Path, err: &std::io::Error) -> String {
-    let shown = craftbag::sanitize_error_token(&path.display().to_string());
-    format!(
-        "{shown}: {}",
-        craftbag::sanitize_error_token(&err.to_string())
-    )
-}
-
-fn file_blocking_create(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    let mut prefix = std::path::PathBuf::new();
-    for component in path.components() {
-        prefix.push(component);
-        if prefix.is_file() {
-            return Some(prefix);
-        }
-    }
-    None
 }
 
 fn refuse_new_dir(path: &std::path::Path) -> Result<(), String> {

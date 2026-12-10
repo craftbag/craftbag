@@ -571,6 +571,13 @@ fn unquoted_yaml_bool_word(raw: &str) -> bool {
     )
 }
 
+/// True when writing `raw` as a plain YAML scalar would be a boolean or null.
+///
+/// Digits stay plain (`version: 1`). The word list is the parser's.
+pub(crate) fn yaml_plain_scalar_needs_quotes(raw: &str) -> bool {
+    unquoted_yaml_bool_word(raw) || unquoted_yaml_null(raw)
+}
+
 /// `name: off` is not an empty field. Say which word to quote.
 fn unquoted_bool_quote_message(field: &str, raw: &str) -> String {
     let shown_field = crate::sanitize_error_token(field);

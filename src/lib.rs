@@ -50,6 +50,7 @@ mod skill;
 mod skip;
 mod source;
 mod why;
+mod write_skill;
 
 pub use activate::{
     DEFAULT_ACTIVATE_HINT, FormatOptions, ListFormat, LoadView, ProgressiveBudgets, filter_skills,
@@ -86,6 +87,7 @@ pub use source::SkillSource;
 pub use why::{
     ActivationDecision, ActivationReason, SkillSummary, WhyReport, format_why_text, why,
 };
+pub use write_skill::write_skill_package;
 
 /// Package version from `Cargo.toml`.
 pub fn version() -> &'static str {
