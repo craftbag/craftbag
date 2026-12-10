@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.6](https://github.com/craftbag/craftbag/compare/v0.3.5...v0.3.6) (2026-12-10)
+
+
+### Bug Fixes
+
+* keep proptest below 1.12 on the 1.85 MSRV ([#470](https://github.com/craftbag/craftbag/issues/470)) ([aef600f](https://github.com/craftbag/craftbag/commit/aef600f68cf5ff0bb2986fa12483dff8090eb5e7))
+* load a metadata block header on the next line ([#466](https://github.com/craftbag/craftbag/issues/466)) ([080f5c4](https://github.com/craftbag/craftbag/commit/080f5c4faa589a8aff0388e668bbf651e83c5575))
+* name SKILL.md when craftbag new cannot create it ([#469](https://github.com/craftbag/craftbag/issues/469)) ([ae1c0b0](https://github.com/craftbag/craftbag/commit/ae1c0b0da2cef37b8f4f3acb171959fe74dcdb40))
+* name validate targets and hint a close frontmatter key ([#468](https://github.com/craftbag/craftbag/issues/468)) ([e651daf](https://github.com/craftbag/craftbag/commit/e651daf69f0d12b7a0e0e66c79f303e129a1a681))
+* upgrade serde_json to 1.0.157 and stop grep -q pipes ([#464](https://github.com/craftbag/craftbag/issues/464)) ([c372e04](https://github.com/craftbag/craftbag/commit/c372e04d86503fdc471576df4f24d3ab13104dfb))
+
 ## [0.3.5](https://github.com/craftbag/craftbag/compare/v0.3.4...v0.3.5) (2026-11-25)
 
 
