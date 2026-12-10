@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           paths=$(gh pr diff --name-only "$PR" --repo "$REPO")
-          if echo "$paths" | grep -qx 'factory/CONSTITUTION.md'; then
+          if grep -qx 'factory/CONSTITUTION.md' <<< "$paths"; then
             echo "Skip auto-merge: constitution in diff"
             exit 0
           fi
