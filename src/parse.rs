@@ -753,6 +753,12 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                         )));
                     }
                     if raw_v.trim().is_empty() {
+                        if let Some(block) = take_next_line_block_scalar(&k, &mut lines, indent)? {
+                            if !k.is_empty() {
+                                metadata.insert(k, block);
+                            }
+                            continue;
+                        }
                         let shown = crate::sanitize_error_token(&k);
                         return Err(ParseError::InvalidYaml(format!(
                             "metadata {shown} must be a string"
@@ -1137,6 +1143,46 @@ enum EmptyScalarFollow {
 struct FoldedPlain {
     text: String,
     broke_before: bool,
+}
+
+/// A `|` or `>` header on the line after `key:` is the same block as
+/// `key: |`. `parent_indent` is the key column, so a sibling key is
+/// not block text. A nested map or list is left unconsumed.
+fn take_next_line_block_scalar<'a, I>(
+    key: &str,
+    lines: &mut std::iter::Peekable<I>,
+    parent_indent: usize,
+) -> Result<Option<String>, ParseError>
+where
+    I: Iterator<Item = &'a str>,
+{
+    loop {
+        let Some(line) = lines.peek().copied() else {
+            return Ok(None);
+        };
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            lines.next();
+            continue;
+        }
+        if yaml_indent_width(line) <= parent_indent {
+            return Ok(None);
+        }
+        let stripped = strip_yaml_inline_comment(trimmed);
+        reject_block_header_with_trailing_text(key, stripped)?;
+        let Some(style) = yaml_block_scalar_style(stripped) else {
+            return Ok(None);
+        };
+        lines.next();
+        let block = take_yaml_block_scalar(lines, style, parent_indent);
+        if block.is_empty() {
+            let shown_key = crate::sanitize_error_token(key);
+            return Err(ParseError::InvalidYaml(format!(
+                "{shown_key} block scalar is empty"
+            )));
+        }
+        return Ok(Some(block));
+    }
 }
 
 /// `key:` with nothing on the same line. A following indented plain
@@ -3632,6 +3678,81 @@ Body.
         assert_eq!(
             skill.metadata.get("author").map(String::as_str),
             Some("Ada Lovelace wrote notes")
+        );
+    }
+
+    #[test]
+    fn metadata_block_header_on_the_next_line_loads_as_text() {
+        let literal = "\
+---
+name: demo
+description: d
+metadata:
+  author:
+    |
+      Ada Lovelace
+  version: \"1\"
+---
+Body.
+";
+        let skill = parse_skill(literal).expect("next-line metadata literal");
+        assert_eq!(
+            skill.metadata.get("author").map(String::as_str),
+            Some("Ada Lovelace")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+        assert!(skill.content.contains("Body."));
+
+        let folded = "\
+---
+name: demo
+description: d
+metadata:
+  author:
+    >
+      Ada
+      Lovelace
+---
+Body.
+";
+        let skill = parse_skill(folded).expect("next-line metadata folded");
+        assert_eq!(
+            skill.metadata.get("author").map(String::as_str),
+            Some("Ada Lovelace")
+        );
+
+        let empty = "\
+---
+name: demo
+description: d
+metadata:
+  author:
+    |
+---
+Body.
+";
+        let err = parse_skill(empty).expect_err("next-line empty metadata block");
+        let msg = err.to_string();
+        assert!(
+            matches!(err, ParseError::InvalidYaml(_)) && msg.contains("block scalar is empty"),
+            "{msg}"
+        );
+
+        let trailing = "\
+---
+name: demo
+description: d
+metadata:
+  author:
+    | Ada Lovelace
+---
+Body.
+";
+        let err = parse_skill(trailing).expect_err("next-line header with text");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("block scalar must be the only token on the line"),
+            "{msg}"
         );
     }
 
