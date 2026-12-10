@@ -143,7 +143,7 @@ enum Cmd {
     },
     /// Write `.agents/skills/NAME/SKILL.md` with a matching name and a placeholder description.
     New {
-        /// Frontmatter name. Also the package directory name.
+        /// Frontmatter name. A directory already in the collection with the same name after NFKC and case fold counts as that package.
         name: String,
         /// Collection root. Default is `.agents/skills` under the current directory.
         #[arg(long, value_name = "DIR")]
@@ -449,11 +449,60 @@ fn write_new_skill(raw_name: &str, dir: Option<&std::path::Path>) -> Result<Exit
         Some(path) => cwd.join(path),
         None => cwd.join(".agents").join("skills"),
     };
+    if let Some(found) = existing_nfkc_package(&root, raw_name)? {
+        return Err(format!(
+            "skill already exists: {}",
+            craftbag::sanitize_error_token(&found.display().to_string())
+        ));
+    }
     let skill_md = write_skill_package(&root, raw_name, "Describe when to use this skill.")?;
     writeln_stdout(&craftbag::sanitize_error_token(
         &skill_md.display().to_string(),
     ))?;
     Ok(ExitCode::SUCCESS)
+}
+
+/// Another directory in `root` whose name is the same package after NFKC
+/// and case fold. The exact directory `new` would create stays on the
+/// writer, so a second run still names `SKILL.md`.
+fn existing_nfkc_package(
+    root: &std::path::Path,
+    raw_name: &str,
+) -> Result<Option<std::path::PathBuf>, String> {
+    // A missing root is created later. A file here is `not a directory`
+    // from the writer. read_dir on that file is a different OS error.
+    if !root.is_dir() {
+        return Ok(None);
+    }
+    let name = craftbag::normalize_skill_name(raw_name);
+    let exact = root.join(&name);
+    let rd = std::fs::read_dir(root).map_err(|err| new_dir_io(root, &err))?;
+    for entry in rd {
+        let entry = entry.map_err(|err| new_dir_io(root, &err))?;
+        let path = entry.path();
+        if path == exact || !path.is_dir() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(dir_name) = file_name.to_str() else {
+            continue;
+        };
+        if !craftbag::skill_names_equal(dir_name, &name) {
+            continue;
+        }
+        if path.join("SKILL.md").is_file() || path.join("skill.md").is_file() {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+fn new_dir_io(path: &std::path::Path, err: &std::io::Error) -> String {
+    format!(
+        "{}: {}",
+        craftbag::sanitize_error_token(&path.display().to_string()),
+        craftbag::sanitize_error_token(&err.to_string())
+    )
 }
 
 fn refuse_new_dir(path: &std::path::Path) -> Result<(), String> {
