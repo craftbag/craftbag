@@ -7863,6 +7863,82 @@ fn new_names_the_file_blocking_the_package_directory() {
     assert!(file.is_file(), "--dir file must stay a file");
 }
 
+fn deny_file_create(dir: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = fs::metadata(dir).expect("meta").permissions();
+        perms.set_mode(0o555);
+        fs::set_permissions(dir, perms).expect("chmod");
+    }
+    #[cfg(windows)]
+    {
+        let user = std::env::var("USERNAME").expect("USERNAME");
+        let status = std::process::Command::new("icacls")
+            .arg(dir)
+            .arg("/inheritance:r")
+            .arg("/grant:r")
+            .arg(format!("{user}:(R)"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("icacls");
+        assert!(status.success(), "icacls could not make {dir:?} read-only");
+    }
+}
+
+struct AllowCreate<'a>(&'a std::path::Path);
+
+impl Drop for AllowCreate<'_> {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(self.0) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(self.0, perms);
+            }
+        }
+        #[cfg(windows)]
+        {
+            let Ok(user) = std::env::var("USERNAME") else {
+                return;
+            };
+            let _ = std::process::Command::new("icacls")
+                .arg(self.0)
+                .arg("/grant:r")
+                .arg(format!("{user}:(F)"))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+    }
+}
+
+#[test]
+fn new_names_the_file_when_the_package_dir_is_not_writable() {
+    let root = tempfile::tempdir().expect("root");
+    let package = root.path().join("demo");
+    fs::create_dir(&package).expect("mkdir");
+    let _restore = AllowCreate(&package);
+    deny_file_create(&package);
+    let skill_md = package.join("SKILL.md");
+    let (_home, mut cmd) = bin();
+    let out = cmd
+        .args(["new", "demo", "--dir"])
+        .arg(root.path())
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains(&skill_md.display().to_string()),
+        "new must name SKILL.md when create fails: {stderr}"
+    );
+    assert!(out.stdout.is_empty(), "{out:?}");
+}
+
 #[cfg(unix)]
 #[test]
 fn new_refuses_package_symlink_outside_collection_root() {
