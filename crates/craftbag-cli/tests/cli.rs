@@ -339,6 +339,11 @@ fn validate_unknown_key_passes_default_and_fails_strict() {
         stderr.contains("made_up_field"),
         "strict must name the unknown key: {stderr}"
     );
+    let shown = skill.display().to_string();
+    assert!(
+        stderr.lines().any(|line| line.contains(&shown)),
+        "strict must name the SKILL.md path: {stderr}"
+    );
     assert!(
         stderr.contains("unknown frontmatter key: made_up_field"),
         "strict must name the unknown key: {stderr}"
@@ -422,6 +427,26 @@ fn validate_json_name_mismatch_exposes_error_kind() {
         v["path"].as_str().map(std::path::Path::new),
         Some(path.as_path()),
         "validate --json must keep the SKILL.md path: {stdout}"
+    );
+}
+
+#[test]
+fn validate_name_mismatch_names_file() {
+    let path = corpus().join("agentskills/name-mismatch/wrong-dir/SKILL.md");
+    let (_home, mut cmd) = bin();
+    let out = cmd.arg("validate").arg(&path).output().expect("run");
+    assert_eq!(out.status.code(), Some(1), "name mismatch must fail");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(stderr.lines().count(), 1, "{stderr:?}");
+    assert!(
+        stderr.contains("good-name"),
+        "text validate must name the frontmatter name: {stderr}"
+    );
+    let sep = std::path::MAIN_SEPARATOR;
+    let tail = format!("name-mismatch{sep}wrong-dir{sep}SKILL.md");
+    assert!(
+        stderr.contains(&tail),
+        "text validate must name the file: {stderr}"
     );
 }
 

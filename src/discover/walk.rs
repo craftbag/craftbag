@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::miss::SkillMiss;
 use crate::parse::{
     parse_skill, peek_frontmatter_name, skill_md_package_dir_name, skill_name_matches_directory,
-    unknown_frontmatter_keys,
+    suggest_known_frontmatter_key, unknown_frontmatter_keys,
 };
 use crate::skill::Skill;
 use crate::skip::{DiscoveryReport, SkillSkip, SkipKind};
@@ -566,10 +566,16 @@ pub fn validate_path_with_options(path: &Path, strict: bool) -> ValidationReport
                         .map(|k| crate::sanitize_error_token(k))
                         .collect();
                     let detail = if shown.len() == 1 {
-                        format!(
-                            "unknown frontmatter key: {} (strict mode; drop the key or omit --strict / strict)",
-                            shown[0]
-                        )
+                        match suggest_known_frontmatter_key(&unknown[0]) {
+                            Some(hint) => format!(
+                                "unknown frontmatter key: {} (did you mean {hint}?; drop the key or omit --strict / strict)",
+                                shown[0]
+                            ),
+                            None => format!(
+                                "unknown frontmatter key: {} (strict mode; drop the key or omit --strict / strict)",
+                                shown[0]
+                            ),
+                        }
                     } else {
                         format!(
                             "unknown frontmatter keys: {} (strict mode; drop the keys or omit --strict / strict)",
