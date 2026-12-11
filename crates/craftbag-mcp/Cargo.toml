@@ -17,7 +17,7 @@ name = "craftbag-mcp"
 path = "src/main.rs"
 
 [dependencies]
-craftbag = { version = "0.3.6", path = "../.." }
+craftbag = { version = "0.4.0", path = "../.." }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
