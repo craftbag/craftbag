@@ -20,7 +20,40 @@ use crate::parse::{
 /// `skill already exists:` and that directory's path. The exact
 /// directory this call would create still names `SKILL.md` when the
 /// file is already there.
+/// A host that already has a markdown body or a `user-invocable` value
+/// passes them to [`write_skill_package_with`].
 pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result<PathBuf, String> {
+    write_skill_package_with(
+        root,
+        name,
+        &SkillPackageWrite {
+            description,
+            body: None,
+            user_invocable: None,
+        },
+    )
+}
+
+/// Markdown body and `user-invocable` for one new package.
+///
+/// `body: None` is the placeholder heading and
+/// `Instructions for the agent.` `user_invocable: None` omits the key,
+/// which parses as true. `Some` writes `user-invocable`.
+pub struct SkillPackageWrite<'a> {
+    pub description: &'a str,
+    pub body: Option<&'a str>,
+    pub user_invocable: Option<bool>,
+}
+
+/// Write `root/name/SKILL.md` with a host body and invocation flag.
+///
+/// Quoting, the name check, and the NFKC sibling refusal match
+/// [`write_skill_package`].
+pub fn write_skill_package_with(
+    root: &Path,
+    name: &str,
+    spec: &SkillPackageWrite<'_>,
+) -> Result<PathBuf, String> {
     let name = normalize_skill_name(name);
     match validate_skill_name(&name) {
         Ok(()) => {}
@@ -53,7 +86,7 @@ pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result
         }
         io_error(&package, &err)
     })?;
-    let body = render_skill_markdown(&name, description);
+    let body = render_skill_markdown(&name, spec);
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -69,16 +102,32 @@ pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result
     Ok(skill_md)
 }
 
-fn render_skill_markdown(name: &str, description: &str) -> String {
+fn render_skill_markdown(name: &str, file: &SkillPackageWrite<'_>) -> String {
     let name_yaml = quote_yaml_double(name);
-    let description_yaml = if description_needs_quotes(description) {
-        quote_yaml_double(description)
+    let description_yaml = if description_needs_quotes(file.description) {
+        quote_yaml_double(file.description)
     } else {
-        description.to_owned()
+        file.description.to_owned()
     };
-    format!(
-        "---\nname: {name_yaml}\ndescription: {description_yaml}\n---\n\n# {name}\n\nInstructions for the agent.\n"
-    )
+    let mut out = format!("---\nname: {name_yaml}\ndescription: {description_yaml}\n");
+    if let Some(flag) = file.user_invocable {
+        out.push_str(if flag {
+            "user-invocable: true\n"
+        } else {
+            "user-invocable: false\n"
+        });
+    }
+    out.push_str("---\n\n");
+    match file.body {
+        Some(body) => {
+            out.push_str(body);
+            if !body.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        None => out.push_str(&format!("# {name}\n\nInstructions for the agent.\n")),
+    }
+    out
 }
 
 fn description_needs_quotes(description: &str) -> bool {
@@ -189,7 +238,9 @@ fn show_token(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{commit_new_file, write_skill_package};
+    use super::{
+        SkillPackageWrite, commit_new_file, write_skill_package, write_skill_package_with,
+    };
     use crate::parse_skill;
     use std::io::Write;
 
@@ -214,6 +265,36 @@ mod tests {
         assert!(
             demo_text.contains("name: \"demo\"\ndescription: Describe when to use this skill.\n"),
             "{demo_text}"
+        );
+    }
+
+    #[test]
+    fn write_skill_package_keeps_a_host_body_and_invocation_flag() {
+        let root = tempfile::tempdir().expect("root");
+        let written = write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "yes",
+                body: Some("run the command"),
+                user_invocable: Some(false),
+            },
+        )
+        .expect("write");
+        let text = std::fs::read_to_string(&written).expect("read");
+        assert!(
+            text.contains("description: \"yes\"")
+                && text.contains("user-invocable: false")
+                && text.contains("run the command"),
+            "{text}"
+        );
+        let skill = parse_skill(&text).expect("parse");
+        assert_eq!(skill.description, "yes");
+        assert!(!skill.user_invocable);
+        assert_eq!(skill.content.trim_end(), "run the command");
+        assert!(
+            !root.path().join("foo").exists(),
+            "must not also write the placeholder package"
         );
     }
 
