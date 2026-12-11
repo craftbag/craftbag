@@ -9,9 +9,10 @@ use crate::parse::{normalize_skill_name, validate_skill_name, yaml_plain_scalar_
 /// Write `root/name/SKILL.md`.
 ///
 /// `name` is always a double-quoted scalar, so `on` and `null` load as
-/// text. `description` is quoted only when the bare word would be a YAML
-/// boolean or null. Any other description stays plain, which is how
-/// `craftbag new demo` writes its placeholder. An IO error names the path.
+/// text. `description` is quoted when the bare word would be a YAML
+/// boolean or null, or when it contains `#`, a quote, or a newline.
+/// Any other description stays plain, which is how `craftbag new demo`
+/// writes its placeholder. An IO error names the path.
 /// The name must pass [`validate_skill_name`] after NFKC. This function
 /// does not look for a sibling directory with the same name under a
 /// different spelling.
@@ -63,7 +64,7 @@ pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result
 
 fn render_skill_markdown(name: &str, description: &str) -> String {
     let name_yaml = quote_yaml_double(name);
-    let description_yaml = if yaml_plain_scalar_needs_quotes(description) {
+    let description_yaml = if description_needs_quotes(description) {
         quote_yaml_double(description)
     } else {
         description.to_owned()
@@ -73,12 +74,21 @@ fn render_skill_markdown(name: &str, description: &str) -> String {
     )
 }
 
+fn description_needs_quotes(description: &str) -> bool {
+    yaml_plain_scalar_needs_quotes(description)
+        || description
+            .chars()
+            .any(|c| matches!(c, '#' | '"' | '\'' | '\n' | '\r'))
+}
+
 fn quote_yaml_double(raw: &str) -> String {
     let mut out = String::from("\"");
     for c in raw.chars() {
         match c {
             '\\' => out.push_str("\\\\"),
             '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
             _ => out.push(c),
         }
     }
@@ -170,6 +180,24 @@ mod tests {
             demo_text.contains("name: \"demo\"\ndescription: Describe when to use this skill.\n"),
             "{demo_text}"
         );
+    }
+
+    #[test]
+    fn write_quotes_a_description_the_parser_would_cut() {
+        let cases = [
+            ("Use #1", "description: \"Use #1\""),
+            ("say \"hi\"", "description: \"say \\\"hi\\\"\""),
+            ("it's", "description: \"it's\""),
+            ("line one\nline two", "description: \"line one\\nline two\""),
+        ];
+        for (description, needle) in cases {
+            let root = tempfile::tempdir().expect("root");
+            let written = write_skill_package(root.path(), "demo", description).expect(description);
+            let text = std::fs::read_to_string(&written).expect("read");
+            assert!(text.contains(needle), "{description}: {text}");
+            let skill = parse_skill(&text).unwrap_or_else(|e| panic!("{description}: {e}\n{text}"));
+            assert_eq!(skill.description, description, "{text}");
+        }
     }
 
     #[test]

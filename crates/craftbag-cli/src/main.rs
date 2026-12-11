@@ -487,10 +487,7 @@ fn existing_nfkc_package(
         let Some(dir_name) = file_name.to_str() else {
             continue;
         };
-        if !craftbag::skill_names_equal(dir_name, &name) {
-            continue;
-        }
-        if path.join("SKILL.md").is_file() || path.join("skill.md").is_file() {
+        if craftbag::skill_names_equal(dir_name, &name) {
             return Ok(Some(path));
         }
     }
