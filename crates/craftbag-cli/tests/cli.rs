@@ -7957,6 +7957,96 @@ fn new_refuses_package_symlink_outside_collection_root() {
 }
 
 #[test]
+fn new_refuses_an_nfkc_equal_package_directory() {
+    let proj = tempfile::tempdir().expect("proj");
+    let fullwidth = proj.path().join("ｆｏｏ");
+    fs::create_dir_all(&fullwidth).expect("mkdir");
+    fs::write(
+        fullwidth.join("SKILL.md"),
+        "---\nname: \"foo\"\ndescription: kept\n---\nbody\n",
+    )
+    .expect("skill");
+    let (_home, mut cmd) = bin();
+    let out = cmd
+        .args(["new", "foo", "--dir"])
+        .arg(proj.path())
+        .output()
+        .expect("run");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("skill already exists:")
+            && stderr.contains(&fullwidth.display().to_string()),
+        "{stderr}"
+    );
+    assert!(
+        !proj.path().join("foo").exists(),
+        "must not create foo beside ｆｏｏ"
+    );
+    let (_home, mut list) = bin();
+    let listed = list
+        .args(["list", "--path"])
+        .arg(proj.path())
+        .args(["--no-implicit-roots"])
+        .output()
+        .expect("list");
+    assert_eq!(listed.status.code(), Some(0), "{listed:?}");
+    let stdout = String::from_utf8_lossy(&listed.stdout);
+    let stderr = String::from_utf8_lossy(&listed.stderr);
+    let foo_rows = stdout
+        .lines()
+        .filter(|line| line.starts_with("foo\t"))
+        .count();
+    assert_eq!(foo_rows, 1, "stdout={stdout} stderr={stderr}");
+    assert!(
+        !stdout.contains("name_collision") && !stderr.contains("name_collision"),
+        "stdout={stdout} stderr={stderr}"
+    );
+
+    let nfd_root = tempfile::tempdir().expect("nfd");
+    let nfd_name = "cafe\u{0301}";
+    let nfd_dir = nfd_root.path().join(nfd_name);
+    fs::create_dir_all(&nfd_dir).expect("nfd dir");
+    fs::write(
+        nfd_dir.join("SKILL.md"),
+        "---\nname: \"café\"\ndescription: coffee\n---\nbody\n",
+    )
+    .expect("nfd skill");
+    let (_home, mut cmd) = bin();
+    let out = cmd
+        .args(["new", "café", "--dir"])
+        .arg(nfd_root.path())
+        .output()
+        .expect("nfc new");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("skill already exists:"),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let twins = fs::read_dir(nfd_root.path())
+        .expect("read")
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            e.file_name()
+                .to_str()
+                .is_some_and(|s| craftbag::skill_names_equal(s, "café"))
+        })
+        .count();
+    assert_eq!(twins, 1, "NFC new must not add a second café directory");
+}
+
+#[test]
 fn new_quotes_yaml_bool_and_null_names() {
     for name in ["on", "null", "y", "n"] {
         let proj = tempfile::tempdir().expect("proj");
