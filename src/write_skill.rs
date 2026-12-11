@@ -4,7 +4,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::error::ParseError;
-use crate::parse::{normalize_skill_name, validate_skill_name, yaml_plain_scalar_needs_quotes};
+use crate::parse::{
+    normalize_skill_name, skill_names_equal, validate_skill_name, yaml_plain_scalar_needs_quotes,
+};
 
 /// Write `root/name/SKILL.md`.
 ///
@@ -13,9 +15,11 @@ use crate::parse::{normalize_skill_name, validate_skill_name, yaml_plain_scalar_
 /// boolean or null, or when it contains `#`, a quote, or a newline.
 /// Any other description stays plain, which is how `craftbag new demo`
 /// writes its placeholder. An IO error names the path.
-/// The name must pass [`validate_skill_name`] after NFKC. This function
-/// does not look for a sibling directory with the same name under a
-/// different spelling.
+/// The name must pass [`validate_skill_name`] after NFKC. An NFKC-equal
+/// directory in `root`, including an empty one, is
+/// `skill already exists:` and that directory's path. The exact
+/// directory this call would create still names `SKILL.md` when the
+/// file is already there.
 pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result<PathBuf, String> {
     let name = normalize_skill_name(name);
     match validate_skill_name(&name) {
@@ -26,6 +30,9 @@ pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result
     let package = root.join(&name);
     if let Some(err) = package_symlink_escapes(root, &package) {
         return Err(err);
+    }
+    if let Some(sibling) = existing_nfkc_sibling(root, &name)? {
+        return Err(format!("skill already exists: {}", show_path(&sibling)));
     }
     let skill_md = package.join("SKILL.md");
     let skill_md_lower = package.join("skill.md");
@@ -105,6 +112,34 @@ fn commit_new_file(mut file: impl Write, path: &Path, body: &[u8]) -> Result<(),
     Ok(())
 }
 
+/// Another directory in `root` whose name is the same package after
+/// NFKC and case fold. The exact directory this call creates stays
+/// with the `SKILL.md` check, so a second run still names that file.
+fn existing_nfkc_sibling(root: &Path, name: &str) -> Result<Option<PathBuf>, String> {
+    // A missing root is created later. A file here is `not a directory`
+    // from create_dir_all. read_dir on that file is a different OS error.
+    if !root.is_dir() {
+        return Ok(None);
+    }
+    let exact = root.join(name);
+    let rd = std::fs::read_dir(root).map_err(|err| io_error(root, &err))?;
+    for entry in rd {
+        let entry = entry.map_err(|err| io_error(root, &err))?;
+        let path = entry.path();
+        if path == exact || !path.is_dir() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(dir_name) = file_name.to_str() else {
+            continue;
+        };
+        if skill_names_equal(dir_name, name) {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
 /// A package directory symlink whose target is outside the collection
 /// root would make `new` write that target's `SKILL.md`.
 fn package_symlink_escapes(root: &Path, package: &Path) -> Option<String> {
@@ -179,6 +214,41 @@ mod tests {
         assert!(
             demo_text.contains("name: \"demo\"\ndescription: Describe when to use this skill.\n"),
             "{demo_text}"
+        );
+    }
+
+    #[test]
+    fn write_skill_package_refuses_an_empty_nfkc_sibling() {
+        let root = tempfile::tempdir().expect("root");
+        let fullwidth = root.path().join("ｆｏｏ");
+        std::fs::create_dir_all(&fullwidth).expect("mkdir");
+        let err = write_skill_package(root.path(), "foo", "desc").expect_err("empty sibling");
+        assert!(
+            err.contains("skill already exists:") && err.contains(&fullwidth.display().to_string()),
+            "{err}"
+        );
+        assert!(
+            !root.path().join("foo").exists(),
+            "must not create foo beside an empty fullwidth directory"
+        );
+
+        std::fs::write(fullwidth.join("SKILL.md"), "kept\n").expect("skill");
+        let err = write_skill_package(root.path(), "foo", "desc").expect_err("sibling package");
+        assert!(
+            err.contains("skill already exists:") && err.contains(&fullwidth.display().to_string()),
+            "{err}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(fullwidth.join("SKILL.md")).expect("read"),
+            "kept\n"
+        );
+        assert!(!root.path().join("foo").exists());
+
+        write_skill_package(root.path(), "bar", "other").expect("different name");
+        assert!(root.path().join("bar").join("SKILL.md").is_file());
+        assert_eq!(
+            std::fs::read_to_string(fullwidth.join("SKILL.md")).expect("still kept"),
+            "kept\n"
         );
     }
 
