@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0](https://github.com/craftbag/craftbag/compare/v0.4.0...v0.5.0) (2026-12-11)
+
+
+### Features
+
+* **skill:** write a host body and refuse an NFKC sibling ([#481](https://github.com/craftbag/craftbag/issues/481)) ([c7d1195](https://github.com/craftbag/craftbag/commit/c7d11950e9a7268596014f989f528361af1ab894))
+
 ## [0.4.0](https://github.com/craftbag/craftbag/compare/v0.3.6...v0.4.0) (2026-12-11)
 
 
