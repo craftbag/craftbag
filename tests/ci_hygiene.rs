@@ -383,12 +383,12 @@ fn readme_names_the_product_and_is_path_filtered() {
         "README must show a library embedder path"
     );
     assert!(
-        readme.contains("craftbag = \"0.3\""),
-        "library install pin must be the current 0.3 line"
+        readme.contains("cargo add craftbag"),
+        "library install is cargo add, which records the current crates.io release"
     );
     assert!(
-        !readme.contains("craftbag = \"0.2\"") && !readme.contains("craftbag = \"0.1\""),
-        "0.2 stays on 0.2.3 and 0.1 stays on 0.1.2; neither is the current library"
+        !readme.contains("craftbag = \"0."),
+        "a 0.x requirement in the README goes stale at the next minor"
     );
     let ci = read_rel(".github/workflows/ci.yml");
     assert!(

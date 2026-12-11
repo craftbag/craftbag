@@ -50,9 +50,11 @@ cargo install --locked craftbag-mcp
 
 Library dependency:
 
-```toml
-craftbag = "0.3"
+```bash
+cargo add craftbag
 ```
+
+`cargo add` writes the current crates.io release into `Cargo.toml`.
 
 From git (unreleased tip):
 
