@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0](https://github.com/craftbag/craftbag/compare/v0.3.6...v0.4.0) (2026-12-11)
+
+
+### Features
+
+* **skill:** map titles, quote package writes, and keep YAML and NFKC names ([#475](https://github.com/craftbag/craftbag/issues/475)) ([7eb78dc](https://github.com/craftbag/craftbag/commit/7eb78dc4fb95df83ceb3a49d1482f5e2be4f433f))
+
+
+### Bug Fixes
+
+* **skill:** refuse an empty NFKC directory and quote cut descriptions ([#477](https://github.com/craftbag/craftbag/issues/477)) ([ab87aed](https://github.com/craftbag/craftbag/commit/ab87aed14a960d272dd66e74e80a115273dab9bb))
+
 ## [0.3.6](https://github.com/craftbag/craftbag/compare/v0.3.5...v0.3.6) (2026-12-10)
 
 
