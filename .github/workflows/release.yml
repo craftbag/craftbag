@@ -40,7 +40,7 @@ jobs:
       CARGO_TERM_COLOR: always
       TAG: ${{ inputs.tag || github.event.inputs.tag || github.ref_name }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,7 +49,7 @@ jobs:
           # Tag push: the tag commit. Dispatch: this workflow file
           # (main tip) while TAG still names the GitHub Release.
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || (inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref) }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.85"
       - name: Check publish script
@@ -129,7 +129,7 @@ jobs:
       CARGO_TERM_COLOR: always
       TAG: ${{ inputs.tag || github.event.inputs.tag || github.ref_name }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,11 +138,11 @@ jobs:
           # Tag push: the tag commit. Dispatch: this workflow file
           # (main tip) while TAG still names the GitHub Release.
           ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || (inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || github.ref) }}
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: "1.85"
           targets: ${{ matrix.target }}
-      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
+      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
         with:
           tool: cargo-dist@0.31.0
       - name: Install the Linux arm64 linker
@@ -229,7 +229,7 @@ jobs:
     env:
       TAG: ${{ inputs.tag || github.event.inputs.tag || github.ref_name }}
     steps:
-      - uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
