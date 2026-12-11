@@ -8047,6 +8047,35 @@ fn new_refuses_an_nfkc_equal_package_directory() {
 }
 
 #[test]
+fn new_refuses_an_empty_nfkc_equal_directory() {
+    let proj = tempfile::tempdir().expect("proj");
+    let fullwidth = proj.path().join("ｆｏｏ");
+    fs::create_dir_all(&fullwidth).expect("mkdir");
+    let (_home, mut cmd) = bin();
+    let out = cmd
+        .args(["new", "foo", "--dir"])
+        .arg(proj.path())
+        .output()
+        .expect("run");
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("skill already exists:")
+            && stderr.contains(&fullwidth.display().to_string()),
+        "{stderr}"
+    );
+    assert!(
+        !proj.path().join("foo").exists(),
+        "must not create foo beside an empty ｆｏｏ"
+    );
+}
+
+#[test]
 fn new_quotes_yaml_bool_and_null_names() {
     for name in ["on", "null", "y", "n"] {
         let proj = tempfile::tempdir().expect("proj");
