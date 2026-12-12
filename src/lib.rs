@@ -87,7 +87,9 @@ pub use source::SkillSource;
 pub use why::{
     ActivationDecision, ActivationReason, SkillSummary, WhyReport, format_why_text, why,
 };
-pub use write_skill::{SkillPackageWrite, write_skill_package, write_skill_package_with};
+pub use write_skill::{
+    SkillPackageWrite, set_skill_frontmatter_field, write_skill_package, write_skill_package_with,
+};
 
 /// Package version from `Cargo.toml`.
 pub fn version() -> &'static str {

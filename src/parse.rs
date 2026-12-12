@@ -201,7 +201,7 @@ pub(crate) fn unknown_frontmatter_keys(content: &str) -> Vec<String> {
 
 /// YAML document-start / document-end: `---` alone on the line.
 /// Trailing space and a `#` comment are allowed. `---x` and `----` are not.
-fn yaml_fence_line_ok(line: &str) -> bool {
+pub(crate) fn yaml_fence_line_ok(line: &str) -> bool {
     let line = line.trim_end_matches('\r');
     if !line.starts_with("---") {
         return false;
