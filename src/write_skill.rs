@@ -858,6 +858,7 @@ mod tests {
         let skill = inside.join("SKILL.md");
         std::fs::remove_file(&skill).expect("unlink skill");
         std::os::unix::fs::symlink(&stolen, &skill).expect("file symlink");
+        let reported = proj.path().join("alias").join("SKILL.md");
         let err = write_skill_package_with(
             proj.path(),
             "alias",
@@ -871,7 +872,7 @@ mod tests {
         .expect_err("file escape");
         assert!(
             err.contains("package directory escapes collection root:")
-                && err.contains(&skill.display().to_string()),
+                && err.contains(&reported.display().to_string()),
             "{err}"
         );
         assert_eq!(
