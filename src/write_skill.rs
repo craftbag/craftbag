@@ -44,6 +44,8 @@ pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result
 /// `replace` overwrites `SKILL.md` in that exact directory. `false`
 /// still returns `skill already exists:`.
 /// An update of one field uses the same quoting and keeps the other keys.
+/// Setting one string key under `metadata` quotes it the same way as a
+/// description and leaves the other metadata keys and the body in place.
 pub struct SkillPackageWrite<'a> {
     pub description: &'a str,
     pub body: Option<&'a str>,
@@ -120,6 +122,30 @@ pub fn set_skill_frontmatter_field(
     }
     let text = std::fs::read_to_string(&path).map_err(|err| io_error(&path, &err))?;
     let updated = rewrite_frontmatter_field(&text, field, value)?;
+    write_file_bytes(&path, updated.as_bytes())?;
+    Ok(path)
+}
+
+/// Set one string key inside the `metadata` map of an existing `SKILL.md`.
+///
+/// Quoting matches a description. Other metadata keys and the body stay.
+/// A different NFKC sibling is still `skill already exists:`.
+pub fn set_skill_metadata_field(
+    root: &Path,
+    name: &str,
+    key: &str,
+    value: &str,
+) -> Result<PathBuf, String> {
+    metadata_key_ok(key)?;
+    let (_name, package) = prepared_package(root, name)?;
+    let Some(path) = existing_skill_file(&package) else {
+        return Err(format!("no SKILL.md: {}", show_path(&package)));
+    };
+    if let Some(err) = skill_symlink_refused(root, &path) {
+        return Err(err);
+    }
+    let text = std::fs::read_to_string(&path).map_err(|err| io_error(&path, &err))?;
+    let updated = rewrite_metadata_key(&text, key, value)?;
     write_file_bytes(&path, updated.as_bytes())?;
     Ok(path)
 }
@@ -328,6 +354,312 @@ fn rewrite_frontmatter_field(content: &str, field: &str, value: &str) -> Result<
     Ok(out)
 }
 
+fn metadata_key_ok(key: &str) -> Result<(), String> {
+    if key.is_empty()
+        || key.chars().any(char::is_whitespace)
+        || key.contains(':')
+        || key.contains('{')
+        || key.contains('}')
+    {
+        return Err(format!(
+            "metadata key must be one token: {}",
+            show_token(key)
+        ));
+    }
+    Ok(())
+}
+
+fn rewrite_metadata_key(content: &str, key: &str, value: &str) -> Result<String, String> {
+    let lines = split_kept_lines(content);
+    let ending = default_ending(&lines);
+    let mut out = String::new();
+    let mut in_frontmatter = false;
+    let mut saw_open = false;
+    let mut saw_close = false;
+    let mut saw_metadata = false;
+    let mut index = 0;
+    while index < lines.len() {
+        let (text, full) = lines[index];
+        if !in_frontmatter {
+            out.push_str(full);
+            if !saw_open && fence_line(text) {
+                saw_open = true;
+                in_frontmatter = true;
+            }
+            index += 1;
+            continue;
+        }
+        if fence_line(text) {
+            saw_close = true;
+            if !saw_metadata {
+                out.push_str("metadata:");
+                out.push_str(ending);
+                out.push_str("  ");
+                out.push_str(&render_field_line(key, value));
+                out.push_str(ending);
+            }
+            for (_, full_rest) in lines.iter().skip(index) {
+                out.push_str(full_rest);
+            }
+            break;
+        }
+        if top_level_field_key(text) == Some("metadata") {
+            let inline = metadata_inline_value(text);
+            if inline.is_empty() {
+                out.push_str(full);
+                let end = metadata_block_end(&lines, index + 1);
+                let block = rewrite_metadata_block(&lines[index + 1..end], key, value, ending)?;
+                out.push_str(&block);
+                saw_metadata = true;
+                index = end;
+                continue;
+            }
+            if inline.starts_with('{') {
+                let rewritten = rewrite_flow_metadata_line(text, key, value)?;
+                out.push_str(&rewritten);
+                out.push_str(line_ending(full, ending));
+                saw_metadata = true;
+                index += 1;
+                continue;
+            }
+            return Err("metadata must be a map".to_owned());
+        }
+        out.push_str(full);
+        index += 1;
+    }
+    if !saw_open || !saw_close {
+        return Err("missing YAML frontmatter".to_owned());
+    }
+    Ok(out)
+}
+
+fn metadata_inline_value(text: &str) -> &str {
+    let trimmed = text.trim().trim_start_matches('\u{feff}');
+    let Some((_, rest)) = trimmed.split_once(':') else {
+        return "";
+    };
+    let rest = rest.trim();
+    if rest.is_empty() || rest.starts_with('#') {
+        return "";
+    }
+    rest
+}
+
+fn metadata_block_end(lines: &[(&str, &str)], start: usize) -> usize {
+    skip_field_tail(lines, start)
+}
+
+fn rewrite_metadata_block(
+    lines: &[(&str, &str)],
+    key: &str,
+    value: &str,
+    ending: &str,
+) -> Result<String, String> {
+    let mut out = String::new();
+    let mut replaced = false;
+    let mut sibling_indent = "  ".to_owned();
+    let mut index = 0;
+    while index < lines.len() {
+        let (text, full) = lines[index];
+        if let Some(found) = indented_field_key(text) {
+            if plain_metadata_key(found) == key {
+                sibling_indent = leading_ws(text).to_owned();
+                out.push_str(&sibling_indent);
+                out.push_str(&render_field_line(key, value));
+                out.push_str(line_ending(full, ending));
+                replaced = true;
+                index = skip_deeper_than(lines, index + 1, indent_width(text));
+                continue;
+            }
+            sibling_indent = leading_ws(text).to_owned();
+        }
+        out.push_str(full);
+        index += 1;
+    }
+    if !replaced {
+        out.push_str(&sibling_indent);
+        out.push_str(&render_field_line(key, value));
+        out.push_str(ending);
+    }
+    Ok(out)
+}
+
+fn flow_metadata_value(value: &str) -> String {
+    let flow_break = value
+        .chars()
+        .any(|ch| matches!(ch, ',' | '[' | ']' | '{' | '}' | ':'));
+    if description_needs_quotes(value) || flow_break || value.trim() != value {
+        quote_yaml_double(value)
+    } else {
+        value.to_owned()
+    }
+}
+
+fn rewrite_flow_metadata_line(text: &str, key: &str, value: &str) -> Result<String, String> {
+    let trimmed = text.trim().trim_start_matches('\u{feff}');
+    let Some((_, rest)) = trimmed.split_once(':') else {
+        return Err("metadata must be a map".to_owned());
+    };
+    let rest = rest.trim();
+    let Some(inner) = rest
+        .strip_prefix('{')
+        .and_then(|body| body.strip_suffix('}'))
+    else {
+        return Err("metadata must be a map".to_owned());
+    };
+    let Some(pairs) = split_flow_pairs(inner) else {
+        return Err("metadata must be a map".to_owned());
+    };
+    let rendered = format!("{key}: {}", flow_metadata_value(value));
+    let mut kept: Vec<String> = Vec::new();
+    let mut found = false;
+    for pair in pairs {
+        let Some((pair_key, _)) = pair.split_once(':') else {
+            return Err("metadata must be a map".to_owned());
+        };
+        if plain_metadata_key(pair_key.trim()) == key {
+            kept.push(rendered.clone());
+            found = true;
+        } else {
+            kept.push(pair.trim().to_owned());
+        }
+    }
+    if !found {
+        kept.push(rendered);
+    }
+    Ok(format!("metadata: {{{}}}", kept.join(", ")))
+}
+
+fn split_flow_pairs(inner: &str) -> Option<Vec<&str>> {
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escape = false;
+    let mut depth = 0;
+    for (index, ch) in inner.char_indices() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        if in_double && ch == '\\' {
+            escape = true;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            continue;
+        }
+        if in_single || in_double {
+            continue;
+        }
+        if ch == '{' || ch == '[' {
+            depth += 1;
+            continue;
+        }
+        if ch == '}' || ch == ']' {
+            if depth == 0 {
+                return None;
+            }
+            depth -= 1;
+            continue;
+        }
+        if ch == ',' && depth == 0 {
+            parts.push(inner[start..index].trim());
+            start = index + ch.len_utf8();
+        }
+    }
+    if in_single || in_double || depth != 0 {
+        return None;
+    }
+    let tail = inner[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts.retain(|part| !part.is_empty());
+    Some(parts)
+}
+
+fn indented_field_key(text: &str) -> Option<&str> {
+    if !line_is_indented(text) {
+        return None;
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
+        return None;
+    }
+    let (key, _) = trimmed.split_once(':')?;
+    let key = key.trim();
+    if key.is_empty() || key.chars().any(char::is_whitespace) {
+        return None;
+    }
+    Some(key)
+}
+
+fn plain_metadata_key(key: &str) -> &str {
+    let trimmed = key.trim();
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2
+        && ((bytes[0] == b'"' && bytes[bytes.len() - 1] == b'"')
+            || (bytes[0] == b'\'' && bytes[bytes.len() - 1] == b'\''))
+    {
+        return &trimmed[1..trimmed.len() - 1];
+    }
+    trimmed
+}
+
+fn leading_ws(text: &str) -> &str {
+    let end = text
+        .char_indices()
+        .find(|(_, ch)| !ch.is_whitespace())
+        .map(|(index, _)| index)
+        .unwrap_or(text.len());
+    &text[..end]
+}
+
+fn indent_width(text: &str) -> usize {
+    text.chars().take_while(|ch| ch.is_whitespace()).count()
+}
+
+fn skip_deeper_than(lines: &[(&str, &str)], start: usize, key_indent: usize) -> usize {
+    let mut index = start;
+    while index < lines.len() {
+        let text = lines[index].0;
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            if deeper_than_follows(lines, index + 1, key_indent) {
+                index += 1;
+                continue;
+            }
+            break;
+        }
+        if indent_width(text) > key_indent {
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    index
+}
+
+fn deeper_than_follows(lines: &[(&str, &str)], start: usize, key_indent: usize) -> bool {
+    let mut index = start;
+    while index < lines.len() {
+        let text = lines[index].0;
+        let trimmed = text.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            index += 1;
+            continue;
+        }
+        return indent_width(text) > key_indent;
+    }
+    false
+}
+
 fn split_kept_lines(content: &str) -> Vec<(&str, &str)> {
     let mut lines = Vec::new();
     let mut rest = content;
@@ -519,8 +851,8 @@ fn show_token(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        SkillPackageWrite, commit_new_file, set_skill_frontmatter_field, write_skill_package,
-        write_skill_package_with,
+        SkillPackageWrite, commit_new_file, set_skill_frontmatter_field, set_skill_metadata_field,
+        write_skill_package, write_skill_package_with,
     };
     use crate::parse_skill;
     use std::io::Write;
@@ -824,6 +1156,187 @@ mod tests {
                 .contains("description: A plain sentence"),
             "unknown field must not rewrite the file"
         );
+    }
+
+    #[test]
+    fn set_skill_frontmatter_field_inserts_a_missing_license() {
+        let root = tempfile::tempdir().expect("root");
+        let written = write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "A new skill",
+                body: Some("Keep this body.\n"),
+                user_invocable: Some(false),
+                replace: false,
+            },
+        )
+        .expect("create");
+        set_skill_frontmatter_field(root.path(), "demo", "license", "MIT").expect("insert");
+        let text = std::fs::read_to_string(&written).expect("read");
+        assert!(text.contains("license: MIT"), "{text}");
+        assert!(text.contains("description: A new skill"), "{text}");
+        let skill = parse_skill(&text).expect("parse");
+        assert_eq!(skill.description, "A new skill");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.name, "demo");
+        assert_eq!(skill.content.trim(), "Keep this body.");
+        assert!(!skill.user_invocable);
+    }
+
+    #[test]
+    fn set_skill_frontmatter_field_refuses_a_file_without_frontmatter() {
+        let root = tempfile::tempdir().expect("root");
+        let written = write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "A new skill",
+                body: Some("Keep this body.\n"),
+                user_invocable: Some(false),
+                replace: false,
+            },
+        )
+        .expect("create");
+        std::fs::write(&written, b"no fence\n").expect("overwrite");
+        let err = set_skill_frontmatter_field(root.path(), "demo", "description", "yes")
+            .expect_err("missing fence");
+        assert!(err.contains("missing YAML frontmatter"), "{err}");
+        assert_eq!(std::fs::read(&written).expect("read"), b"no fence\n");
+    }
+
+    #[test]
+    fn set_skill_frontmatter_field_names_a_missing_package() {
+        let root = tempfile::tempdir().expect("root");
+        let err = set_skill_frontmatter_field(root.path(), "missing", "description", "yes")
+            .expect_err("missing package");
+        assert!(err.contains("no SKILL.md"), "{err}");
+        assert!(!root.path().join("missing").exists());
+    }
+
+    #[test]
+    fn set_skill_metadata_field_sets_origin_inside_the_map() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let raw = "---\nname: \"demo\"\ndescription: A new skill\nmetadata:\n  version: \"1\"\n---\n\nKeep this body.\n";
+        std::fs::write(&path, raw).expect("fixture");
+        set_skill_metadata_field(root.path(), "demo", "origin", "community").expect("origin");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let skill = parse_skill(&text).expect("parse");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+        assert_eq!(skill.description, "A new skill");
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+
+        set_skill_metadata_field(root.path(), "demo", "origin", "yes").expect("yes");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("origin: \"yes\""), "{text}");
+        assert!(text.contains("version: \"1\""), "{text}");
+        let skill = parse_skill(&text).expect("parse yes");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("yes")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+
+        set_skill_metadata_field(root.path(), "demo", "origin", "Use #1").expect("hash");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("origin: \"Use #1\""), "{text}");
+        let skill = parse_skill(&text).expect("parse hash");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("Use #1")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+
+        let before = std::fs::read(&path).expect("before");
+        let err =
+            set_skill_frontmatter_field(root.path(), "demo", "author", "Ada").expect_err("author");
+        assert!(err.contains("unknown frontmatter field:"), "{err}");
+        assert_eq!(std::fs::read(&path).expect("after"), before);
+    }
+
+    #[test]
+    fn set_skill_metadata_field_adds_a_metadata_map() {
+        let root = tempfile::tempdir().expect("root");
+        write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "A new skill",
+                body: Some("Keep this body.\n"),
+                user_invocable: Some(false),
+                replace: false,
+            },
+        )
+        .expect("create");
+        let path =
+            set_skill_metadata_field(root.path(), "demo", "origin", "community").expect("insert");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("metadata:\n  origin: community\n"), "{text}");
+        let skill = parse_skill(&text).expect("parse");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert_eq!(skill.description, "A new skill");
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+        assert!(!skill.user_invocable);
+    }
+
+    #[test]
+    fn set_skill_metadata_field_updates_a_flow_map_and_drops_a_block_value() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &path,
+            "---\nname: \"demo\"\ndescription: A new skill\nmetadata: {version: \"1\"}\n---\n\nKeep this body.\n",
+        )
+        .expect("flow");
+        set_skill_metadata_field(root.path(), "demo", "origin", "community").expect("flow origin");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(text.matches("metadata:").count(), 1, "{text}");
+        let skill = parse_skill(&text).expect("parse flow");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+
+        set_skill_metadata_field(root.path(), "demo", "origin", "Doe, Jane").expect("comma");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("origin: \"Doe, Jane\""), "{text}");
+        let skill = parse_skill(&text).expect("parse comma");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("Doe, Jane")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+
+        std::fs::write(
+            &path,
+            "---\nname: \"demo\"\ndescription: A new skill\nmetadata:\n  version: \"1\"\n  origin: |\n    old line\n---\n\nKeep this body.\n",
+        )
+        .expect("block");
+        set_skill_metadata_field(root.path(), "demo", "origin", "community")
+            .expect("replace block");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("old line"), "{text}");
+        assert!(text.contains("origin: community"), "{text}");
+        let skill = parse_skill(&text).expect("parse block");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
     }
 
     #[cfg(unix)]

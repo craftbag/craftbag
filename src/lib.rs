@@ -88,7 +88,8 @@ pub use why::{
     ActivationDecision, ActivationReason, SkillSummary, WhyReport, format_why_text, why,
 };
 pub use write_skill::{
-    SkillPackageWrite, set_skill_frontmatter_field, write_skill_package, write_skill_package_with,
+    SkillPackageWrite, set_skill_frontmatter_field, set_skill_metadata_field, write_skill_package,
+    write_skill_package_with,
 };
 
 /// Package version from `Cargo.toml`.
