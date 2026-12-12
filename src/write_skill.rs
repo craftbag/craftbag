@@ -826,6 +826,62 @@ mod tests {
         );
     }
 
+    #[test]
+    fn set_skill_frontmatter_field_inserts_a_missing_license() {
+        let root = tempfile::tempdir().expect("root");
+        let written = write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "A new skill",
+                body: Some("Keep this body.\n"),
+                user_invocable: Some(false),
+                replace: false,
+            },
+        )
+        .expect("create");
+        set_skill_frontmatter_field(root.path(), "demo", "license", "MIT").expect("insert");
+        let text = std::fs::read_to_string(&written).expect("read");
+        assert!(text.contains("license: MIT"), "{text}");
+        assert!(text.contains("description: A new skill"), "{text}");
+        let skill = parse_skill(&text).expect("parse");
+        assert_eq!(skill.description, "A new skill");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.name, "demo");
+        assert_eq!(skill.content.trim(), "Keep this body.");
+        assert!(!skill.user_invocable);
+    }
+
+    #[test]
+    fn set_skill_frontmatter_field_refuses_a_file_without_frontmatter() {
+        let root = tempfile::tempdir().expect("root");
+        let written = write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "A new skill",
+                body: Some("Keep this body.\n"),
+                user_invocable: Some(false),
+                replace: false,
+            },
+        )
+        .expect("create");
+        std::fs::write(&written, b"no fence\n").expect("overwrite");
+        let err = set_skill_frontmatter_field(root.path(), "demo", "description", "yes")
+            .expect_err("missing fence");
+        assert!(err.contains("missing YAML frontmatter"), "{err}");
+        assert_eq!(std::fs::read(&written).expect("read"), b"no fence\n");
+    }
+
+    #[test]
+    fn set_skill_frontmatter_field_names_a_missing_package() {
+        let root = tempfile::tempdir().expect("root");
+        let err = set_skill_frontmatter_field(root.path(), "missing", "description", "yes")
+            .expect_err("missing package");
+        assert!(err.contains("no SKILL.md"), "{err}");
+        assert!(!root.path().join("missing").exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn write_refuses_a_package_symlink_outside_the_collection_root() {
