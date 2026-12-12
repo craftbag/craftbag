@@ -5,6 +5,13 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0](https://github.com/craftbag/craftbag/compare/v0.5.0...v0.6.0) (2026-12-12)
+
+
+### Features
+
+* **skill:** replace a package and quote one field ([#487](https://github.com/craftbag/craftbag/issues/487)) ([f898f1d](https://github.com/craftbag/craftbag/commit/f898f1dce4cabeff57be03bcc8e145cf319e1436))
+
 ## [0.5.0](https://github.com/craftbag/craftbag/compare/v0.4.0...v0.5.0) (2026-12-11)
 
 
