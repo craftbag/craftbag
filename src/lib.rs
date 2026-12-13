@@ -74,7 +74,8 @@ pub use parse::{
 };
 pub use sections::{
     CHARS_PER_TOKEN, SkillOutline, SkillSection, SkillSectionMeta, WHOLE_BODY_CHEAPER_TOKENS,
-    estimate_tokens, outline_of, skill_section, split_sections, unknown_section_message,
+    add_bullet, estimate_tokens, outline_of, replace_section, skill_section, split_sections,
+    unknown_section_message,
 };
 pub use skill::{
     SKILL_BODY_LINE_SOFT_WARN, SKILL_COMPATIBILITY_MAX_CHARS, SKILL_DESCRIPTION_MAX_CHARS,
@@ -88,8 +89,8 @@ pub use why::{
     ActivationDecision, ActivationReason, SkillSummary, WhyReport, format_why_text, why,
 };
 pub use write_skill::{
-    SkillPackageWrite, set_skill_frontmatter_field, set_skill_metadata_field, write_skill_package,
-    write_skill_package_with,
+    SkillPackageWrite, set_skill_frontmatter_field, set_skill_metadata_field, set_skill_triggers,
+    write_skill_package, write_skill_package_with,
 };
 
 /// Package version from `Cargo.toml`.

@@ -54,24 +54,10 @@ pub fn estimate_tokens(text: &str) -> usize {
 
 /// Split `content` into flat sections. Parent text stops at the next
 /// heading of any level. ATX lines inside a fenced ` ``` ` / `~~~ `
-/// block are not headings.
+/// block are not headings. A section replace and a bullet insert use
+/// this fence rule, so a heading inside a fence is not a section boundary.
 pub fn split_sections(content: &str) -> Vec<SkillSection> {
-    let mut headings: Vec<(usize, u8, String)> = Vec::new();
-    let mut offset = 0;
-    let mut fence: Option<(u8, usize)> = None;
-    for line in content.split_inclusive('\n') {
-        if let Some((ch, n)) = fence {
-            if closes_fence(line, ch, n) {
-                fence = None;
-            }
-        } else if let Some(open) = opening_fence(line) {
-            fence = Some(open);
-        } else if let Some((level, title)) = atx_heading(line) {
-            headings.push((offset, level, title));
-        }
-        offset += line.len();
-    }
-
+    let headings = atx_offsets(content);
     let mut out = Vec::new();
     let mut used: Vec<String> = Vec::new();
 
@@ -88,7 +74,7 @@ pub fn split_sections(content: &str) -> Vec<SkillSection> {
         return out;
     }
 
-    let first_at = headings[0].0;
+    let first_at = headings[0].start;
     let preamble = content[..first_at].trim();
     if !preamble.is_empty() {
         out.push(SkillSection {
@@ -99,21 +85,153 @@ pub fn split_sections(content: &str) -> Vec<SkillSection> {
         });
     }
 
-    for (i, &(start, level, ref title)) in headings.iter().enumerate() {
+    for (i, heading) in headings.iter().enumerate() {
         let end = headings
             .get(i + 1)
-            .map(|(next, _, _)| *next)
+            .map(|next| next.start)
             .unwrap_or(content.len());
-        let body = content[start..end].trim_end().to_owned();
-        let slug = slugify(title);
+        let body = content[heading.start..end].trim_end().to_owned();
+        let slug = slugify(&heading.title);
         out.push(SkillSection {
             key: unique_key(&slug, &mut used),
-            title: title.clone(),
-            level,
+            title: heading.title.clone(),
+            level: heading.level,
             body,
         });
     }
     out
+}
+
+/// Replace the body of the section named `key`.
+///
+/// `key` matches the slug or the heading title. The heading line stays.
+/// A heading inside a fence is not the end of the section.
+pub fn replace_section(content: &str, key: &str, body: &str) -> Result<String, String> {
+    let span = section_span(content, key)?;
+    let mut section = String::new();
+    if span.heading {
+        let heading = first_line(&content[span.start..span.end]);
+        section.push_str(heading);
+        if !heading.ends_with('\n') {
+            section.push('\n');
+        }
+        section.push('\n');
+    }
+    section.push_str(body);
+    if !body.ends_with('\n') {
+        section.push('\n');
+    }
+    let mut out = String::new();
+    out.push_str(&content[..span.start]);
+    out.push_str(&section);
+    out.push_str(&content[span.end..]);
+    Ok(out)
+}
+
+/// Insert one bullet at the end of the section named `key`.
+///
+/// The bullet is `- {text}` unless `text` already starts with `- `.
+/// A heading inside a fence is not the end of the section.
+pub fn add_bullet(content: &str, key: &str, text: &str) -> Result<String, String> {
+    let span = section_span(content, key)?;
+    let section = &content[span.start..span.end];
+    let kept = section.trim_end().len();
+    let item = if text.starts_with("- ") {
+        text.to_owned()
+    } else {
+        format!("- {text}")
+    };
+    let mut out = String::new();
+    out.push_str(&content[..span.start]);
+    out.push_str(&section[..kept]);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&item);
+    if !item.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&section[kept..]);
+    out.push_str(&content[span.end..]);
+    Ok(out)
+}
+
+struct AtxAt {
+    start: usize,
+    level: u8,
+    title: String,
+}
+
+struct SectionSpan {
+    start: usize,
+    end: usize,
+    heading: bool,
+}
+
+fn atx_offsets(content: &str) -> Vec<AtxAt> {
+    let mut headings = Vec::new();
+    let mut offset = 0;
+    let mut fence: Option<(u8, usize)> = None;
+    for line in content.split_inclusive('\n') {
+        if let Some((ch, n)) = fence {
+            if closes_fence(line, ch, n) {
+                fence = None;
+            }
+        } else if let Some(open) = opening_fence(line) {
+            fence = Some(open);
+        } else if let Some((level, title)) = atx_heading(line) {
+            headings.push(AtxAt {
+                start: offset,
+                level,
+                title,
+            });
+        }
+        offset += line.len();
+    }
+    headings
+}
+
+fn section_span(content: &str, key: &str) -> Result<SectionSpan, String> {
+    let headings = atx_offsets(content);
+    let mut used = Vec::new();
+    let preamble_end = headings
+        .first()
+        .map(|heading| heading.start)
+        .unwrap_or(content.len());
+    if !content[..preamble_end].trim().is_empty() {
+        let slug = unique_key("preamble", &mut used);
+        if key == slug {
+            return Ok(SectionSpan {
+                start: 0,
+                end: preamble_end,
+                heading: false,
+            });
+        }
+    }
+    for (i, heading) in headings.iter().enumerate() {
+        let slug = unique_key(&slugify(&heading.title), &mut used);
+        let matches =
+            key == slug || key == heading.title || key.eq_ignore_ascii_case(&heading.title);
+        if matches {
+            let end = headings
+                .get(i + 1)
+                .map(|next| next.start)
+                .unwrap_or(content.len());
+            return Ok(SectionSpan {
+                start: heading.start,
+                end,
+                heading: true,
+            });
+        }
+    }
+    Err(unknown_section_message(key, &split_sections(content)))
+}
+
+fn first_line(section: &str) -> &str {
+    match section.find('\n') {
+        Some(index) => &section[..=index],
+        None => section,
+    }
 }
 
 /// Outline rows plus the cheaper-than-section hint.
@@ -275,8 +393,8 @@ fn unique_key(slug: &str, used: &mut Vec<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        CHARS_PER_TOKEN, WHOLE_BODY_CHEAPER_TOKENS, estimate_tokens, outline_of, skill_section,
-        slugify, split_sections,
+        CHARS_PER_TOKEN, WHOLE_BODY_CHEAPER_TOKENS, add_bullet, estimate_tokens, outline_of,
+        replace_section, skill_section, slugify, split_sections,
     };
 
     const SAMPLE: &str = "\
@@ -426,6 +544,56 @@ Use it.
         assert!(setup.body.contains("More setup prose"), "{}", setup.body);
         assert!(skill_section(body, "install-deps").is_err());
         assert!(skill_section(body, "build").is_err());
+    }
+
+    #[test]
+    fn replace_section_ignores_a_fenced_heading() {
+        let content = concat!(
+            "---\nname: demo\ndescription: d\n---\n\n",
+            "## Notes\n\nintro\n\n",
+            "```markdown\n## Not a heading\n```\n\n",
+            "still notes\n\n## Later\n\nlater\n",
+        );
+        let updated = replace_section(content, "Notes", "replaced").expect("replace");
+        assert!(updated.contains("name: demo"), "{updated}");
+        assert!(updated.contains("description: d"), "{updated}");
+        assert!(updated.contains("## Later"), "{updated}");
+        assert!(updated.contains("later"), "{updated}");
+        assert!(!updated.contains("intro"), "{updated}");
+        assert!(!updated.contains("still notes"), "{updated}");
+        assert!(!updated.contains("## Not a heading"), "{updated}");
+        let notes = split_sections(&updated)
+            .into_iter()
+            .find(|section| section.key == "notes")
+            .expect("notes");
+        assert!(notes.body.contains("replaced"), "{}", notes.body);
+        assert!(!notes.body.contains("intro"), "{}", notes.body);
+    }
+
+    #[test]
+    fn add_bullet_ignores_a_fenced_heading() {
+        let content = concat!(
+            "---\nname: demo\ndescription: d\n---\n\n",
+            "## Notes\n\nintro\n\n",
+            "```markdown\n## Not a heading\n```\n\n",
+            "still notes\n\n## Later\n\nlater\n",
+        );
+        let updated = add_bullet(content, "Notes", "one more").expect("bullet");
+        assert!(updated.contains("name: demo"), "{updated}");
+        assert!(updated.contains("description: d"), "{updated}");
+        let fence = updated.find("## Not a heading").expect("fenced heading");
+        let close = updated[fence..]
+            .find("```")
+            .map(|index| fence + index)
+            .expect("close");
+        let bullet = updated.find("- one more").expect("bullet");
+        let later = updated.find("## Later").expect("later heading");
+        assert!(bullet > close && bullet < later, "{updated}");
+        assert!(updated.contains("later"), "{updated}");
+        assert!(updated.contains("## Not a heading"), "{updated}");
+        let after = &updated[later..];
+        assert!(after.contains("later"), "{updated}");
+        assert!(!after.contains("- one more"), "{updated}");
     }
 
     #[test]

@@ -60,12 +60,18 @@ pub struct SkillPackageWrite<'a> {
 /// On replace, a field the caller did not set stays, and `body: None`
 /// keeps the existing body. A different NFKC sibling is still
 /// `skill already exists:`.
+/// A description longer than 1024 characters, or a compatibility longer
+/// than 500 characters, is refused with the same error as
+/// [`crate::parse_skill`] and does not change the file.
 pub fn write_skill_package_with(
     root: &Path,
     name: &str,
     spec: &SkillPackageWrite<'_>,
 ) -> Result<PathBuf, String> {
     let (name, package) = prepared_package(root, name)?;
+    if let Some(err) = over_long_scalar("description", spec.description) {
+        return Err(err);
+    }
     if let Some(existing) = existing_skill_file(&package) {
         if !spec.replace {
             return Err(format!("skill already exists: {}", show_path(&existing)));
@@ -118,6 +124,9 @@ pub fn set_skill_frontmatter_field(
     value: &str,
 ) -> Result<PathBuf, String> {
     frontmatter_assignment(field, value)?;
+    if let Some(err) = over_long_scalar(field, value) {
+        return Err(err);
+    }
     let (_name, package) = prepared_package(root, name)?;
     let Some(path) = existing_skill_file(&package) else {
         return Err(format!("no SKILL.md: {}", show_path(&package)));
@@ -153,6 +162,63 @@ pub fn set_skill_metadata_field(
     let updated = rewrite_metadata_key(&text, key, value)?;
     write_file_bytes(&path, updated.as_bytes())?;
     Ok(path)
+}
+
+/// Replace the `triggers` sequence on an existing `SKILL.md`.
+///
+/// It replaces the `triggers` sequence, quotes each item the way a
+/// description is quoted, and leaves the other keys and the body in place.
+/// A different NFKC sibling is still `skill already exists:`.
+pub fn set_skill_triggers(root: &Path, name: &str, triggers: &[&str]) -> Result<PathBuf, String> {
+    let (_name, package) = prepared_package(root, name)?;
+    let Some(path) = existing_skill_file(&package) else {
+        return Err(format!("no SKILL.md: {}", show_path(&package)));
+    };
+    if let Some(err) = skill_symlink_refused(root, &path) {
+        return Err(err);
+    }
+    let text = std::fs::read_to_string(&path).map_err(|err| io_error(&path, &err))?;
+    let ending = default_ending(&split_kept_lines(&text));
+    let block = render_triggers_block(triggers, ending);
+    let updated = rewrite_frontmatter_lines(&text, "triggers", ["triggers", "triggers"], |_| {
+        block.clone()
+    })?;
+    write_file_bytes(&path, updated.as_bytes())?;
+    Ok(path)
+}
+
+fn over_long_scalar(field: &str, value: &str) -> Option<String> {
+    let max = match field {
+        "description" => crate::SKILL_DESCRIPTION_MAX_CHARS,
+        "compatibility" => crate::SKILL_COMPATIBILITY_MAX_CHARS,
+        _ => return None,
+    };
+    if value.chars().count() > max {
+        Some(format!("{field} exceeds {max} characters"))
+    } else {
+        None
+    }
+}
+
+fn render_trigger_scalar(value: &str) -> String {
+    let flow_break = value
+        .chars()
+        .any(|ch| matches!(ch, ',' | ':' | '[' | ']' | '{' | '}'));
+    if description_needs_quotes(value) || flow_break || value.trim() != value || value.is_empty() {
+        quote_yaml_double(value)
+    } else {
+        value.to_owned()
+    }
+}
+
+fn render_triggers_block(items: &[&str], ending: &str) -> String {
+    let mut out = String::from("triggers:");
+    for item in items {
+        out.push_str(ending);
+        out.push_str("  - ");
+        out.push_str(&render_trigger_scalar(item));
+    }
+    out
 }
 
 fn apply_replace(
@@ -964,10 +1030,98 @@ fn show_token(raw: &str) -> String {
 mod tests {
     use super::{
         SkillPackageWrite, commit_new_file, set_skill_frontmatter_field, set_skill_metadata_field,
-        write_skill_package, write_skill_package_with,
+        set_skill_triggers, write_skill_package, write_skill_package_with,
     };
-    use crate::parse_skill;
+    use crate::{SKILL_COMPATIBILITY_MAX_CHARS, SKILL_DESCRIPTION_MAX_CHARS, parse_skill};
     use std::io::Write;
+
+    #[test]
+    fn write_skill_package_with_rejects_a_description_parse_rejects() {
+        let root = tempfile::tempdir().expect("root");
+        let too_long = "d".repeat(SKILL_DESCRIPTION_MAX_CHARS + 1);
+        let err = write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: &too_long,
+                body: None,
+                user_invocable: None,
+                replace: false,
+            },
+        )
+        .expect_err("long description");
+        assert_eq!(err, "description exceeds 1024 characters");
+        assert!(!root.path().join("demo").exists());
+
+        let exact = "d".repeat(SKILL_DESCRIPTION_MAX_CHARS);
+        let written = write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: &exact,
+                body: None,
+                user_invocable: None,
+                replace: false,
+            },
+        )
+        .expect("1024");
+        let skill = parse_skill(&std::fs::read_to_string(&written).expect("read")).expect("parse");
+        assert_eq!(
+            skill.description.chars().count(),
+            SKILL_DESCRIPTION_MAX_CHARS
+        );
+    }
+
+    #[test]
+    fn set_skill_frontmatter_field_rejects_a_long_compatibility() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &path,
+            "---\nname: demo\ndescription: first\ncompatibility: short\n---\n\nKeep this body.\n",
+        )
+        .expect("fixture");
+        let before = std::fs::read(&path).expect("before");
+        let too_long = "c".repeat(SKILL_COMPATIBILITY_MAX_CHARS + 1);
+        let err = set_skill_frontmatter_field(root.path(), "demo", "compatibility", &too_long)
+            .expect_err("long compatibility");
+        assert_eq!(err, "compatibility exceeds 500 characters");
+        let text = std::fs::read(&path).expect("after");
+        assert_eq!(text, before);
+        let parsed = String::from_utf8(text).expect("utf8");
+        assert!(parsed.contains("compatibility: short"), "{parsed}");
+        assert!(parsed.contains("Keep this body."), "{parsed}");
+    }
+
+    #[test]
+    fn set_skill_triggers_writes_a_block_list() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &path,
+            "---\nname: demo\ndescription: first\nlicense: MIT\n---\n\nKeep this body.\n",
+        )
+        .expect("fixture");
+        set_skill_triggers(root.path(), "demo", &["on", "a, b"]).expect("triggers");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("\n  - \"on\"\n"), "{text}");
+        assert!(text.contains("\n  - \"a, b\"\n"), "{text}");
+        let skill = parse_skill(&text).expect("parse");
+        assert_eq!(skill.triggers, vec!["on".to_owned(), "a, b".to_owned()]);
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.description, "first");
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+
+        set_skill_triggers(root.path(), "demo", &[]).expect("clear");
+        let text = std::fs::read_to_string(&path).expect("read clear");
+        let skill = parse_skill(&text).expect("parse clear");
+        assert!(skill.triggers.is_empty(), "{text}");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.description, "first");
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+    }
 
     #[test]
     fn write_quotes_bool_words_and_leaves_a_normal_description_plain() {
