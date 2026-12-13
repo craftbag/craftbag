@@ -36,13 +36,13 @@ pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result
     )
 }
 
-/// Markdown body and `user-invocable` for one new package.
+/// Markdown body and `user-invocable` for one package.
 ///
-/// `body: None` is the placeholder heading and
-/// `Instructions for the agent.` `user_invocable: None` omits the key,
-/// which parses as true. `Some` writes `user-invocable`.
-/// `replace` overwrites `SKILL.md` in that exact directory. `false`
-/// still returns `skill already exists:`.
+/// On create, `body: None` is still the placeholder (`# {name}` and
+/// `Instructions for the agent.`) and `user_invocable: None` still omits
+/// the key, which parses as true. `Some` writes `user-invocable`.
+/// On replace, a field the caller did not set stays, and `body: None`
+/// keeps the existing body. `false` still returns `skill already exists:`.
 /// An update of one field uses the same quoting and keeps the other keys.
 /// Setting one string key under `metadata` quotes it the same way as a
 /// description and leaves the other metadata keys and the body in place.
@@ -57,8 +57,9 @@ pub struct SkillPackageWrite<'a> {
 ///
 /// Quoting, the name check, and the NFKC sibling refusal match
 /// [`write_skill_package`].
-/// A replace request overwrites `SKILL.md` in that exact directory and
-/// still refuses a different NFKC sibling.
+/// On replace, a field the caller did not set stays, and `body: None`
+/// keeps the existing body. A different NFKC sibling is still
+/// `skill already exists:`.
 pub fn write_skill_package_with(
     root: &Path,
     name: &str,
@@ -72,7 +73,8 @@ pub fn write_skill_package_with(
         if let Some(err) = skill_symlink_refused(root, &existing) {
             return Err(err);
         }
-        let body = render_skill_markdown(&name, spec);
+        let text = std::fs::read_to_string(&existing).map_err(|err| io_error(&existing, &err))?;
+        let body = apply_replace(&text, &name, spec)?;
         write_file_bytes(&existing, body.as_bytes())?;
         return Ok(existing);
     }
@@ -102,17 +104,20 @@ pub fn write_skill_package_with(
     Ok(skill_md)
 }
 
-/// Replace one string field in an existing `SKILL.md`.
+/// Replace one frontmatter field in an existing `SKILL.md`.
 ///
-/// Quoting matches [`write_skill_package`]. Other keys and the markdown
-/// body stay. A different NFKC sibling is still `skill already exists:`.
+/// String fields are `description`, `license`, `compatibility`,
+/// `allowed-tools`, `argument-hint`, and `when-to-use`. Quoting matches
+/// [`write_skill_package`]. `user-invocable` and `disable-model-invocation`
+/// take `true` or `false` and leave the other keys and the body in place.
+/// A different NFKC sibling is still `skill already exists:`.
 pub fn set_skill_frontmatter_field(
     root: &Path,
     name: &str,
     field: &str,
     value: &str,
 ) -> Result<PathBuf, String> {
-    string_field_aliases(field)?;
+    frontmatter_assignment(field, value)?;
     let (_name, package) = prepared_package(root, name)?;
     let Some(path) = existing_skill_file(&package) else {
         return Err(format!("no SKILL.md: {}", show_path(&package)));
@@ -148,6 +153,29 @@ pub fn set_skill_metadata_field(
     let updated = rewrite_metadata_key(&text, key, value)?;
     write_file_bytes(&path, updated.as_bytes())?;
     Ok(path)
+}
+
+fn apply_replace(
+    content: &str,
+    name: &str,
+    spec: &SkillPackageWrite<'_>,
+) -> Result<String, String> {
+    if closing_fence_index(&split_kept_lines(content)).is_none() {
+        return Ok(render_skill_markdown(name, spec));
+    }
+    let quoted_name = quote_yaml_double(name);
+    let mut text = rewrite_frontmatter_lines(content, "name", ["name", "name"], |_| {
+        format!("name: {quoted_name}")
+    })?;
+    text = rewrite_frontmatter_field(&text, "description", spec.description)?;
+    if let Some(flag) = spec.user_invocable {
+        let word = if flag { "true" } else { "false" };
+        text = rewrite_frontmatter_field(&text, "user-invocable", word)?;
+    }
+    if let Some(body) = spec.body {
+        text = replace_markdown_body(&text, body)?;
+    }
+    Ok(text)
 }
 
 fn render_skill_markdown(name: &str, file: &SkillPackageWrite<'_>) -> String {
@@ -291,8 +319,45 @@ fn insert_field_name(field: &str) -> &str {
         "allowed_tools" => "allowed-tools",
         "argument_hint" => "argument-hint",
         "when_to_use" => "when-to-use",
+        "user_invocable" => "user-invocable",
+        "disable_model_invocation" => "disable-model-invocation",
         other => other,
     }
+}
+
+fn bool_field_aliases(field: &str) -> Result<[&str; 2], String> {
+    match field {
+        "user-invocable" | "user_invocable" => Ok(["user-invocable", "user_invocable"]),
+        "disable-model-invocation" | "disable_model_invocation" => {
+            Ok(["disable-model-invocation", "disable_model_invocation"])
+        }
+        _ => Err(format!("unknown frontmatter field: {}", show_token(field))),
+    }
+}
+
+fn require_flag_word(field: &str, value: &str) -> Result<bool, String> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        _ => Err(format!("{}: expected true or false", show_token(field))),
+    }
+}
+
+fn frontmatter_assignment<'a>(
+    field: &'a str,
+    value: &str,
+) -> Result<([&'a str; 2], Option<bool>), String> {
+    match string_field_aliases(field) {
+        Ok(aliases) => Ok((aliases, None)),
+        Err(_) => {
+            let aliases = bool_field_aliases(field)?;
+            Ok((aliases, Some(require_flag_word(field, value)?)))
+        }
+    }
+}
+
+fn render_bool_line(key: &str, value: bool) -> String {
+    format!("{key}: {}", if value { "true" } else { "false" })
 }
 
 fn render_field_line(key: &str, value: &str) -> String {
@@ -305,7 +370,19 @@ fn render_field_line(key: &str, value: &str) -> String {
 }
 
 fn rewrite_frontmatter_field(content: &str, field: &str, value: &str) -> Result<String, String> {
-    let aliases = string_field_aliases(field)?;
+    let (aliases, parsed_flag) = frontmatter_assignment(field, value)?;
+    rewrite_frontmatter_lines(content, field, aliases, |key| match parsed_flag {
+        Some(flag) => render_bool_line(key, flag),
+        None => render_field_line(key, value),
+    })
+}
+
+fn rewrite_frontmatter_lines(
+    content: &str,
+    field: &str,
+    aliases: [&str; 2],
+    line_for: impl Fn(&str) -> String,
+) -> Result<String, String> {
     let lines = split_kept_lines(content);
     let ending = default_ending(&lines);
     let mut out = String::new();
@@ -328,7 +405,7 @@ fn rewrite_frontmatter_field(content: &str, field: &str, value: &str) -> Result<
         if fence_line(text) {
             saw_close = true;
             if !replaced {
-                out.push_str(&render_field_line(insert_field_name(field), value));
+                out.push_str(&line_for(insert_field_name(field)));
                 out.push_str(ending);
             }
             for (_, full_rest) in lines.iter().skip(index) {
@@ -338,7 +415,7 @@ fn rewrite_frontmatter_field(content: &str, field: &str, value: &str) -> Result<
         }
         if let Some(key) = top_level_field_key(text) {
             if aliases.contains(&key) {
-                out.push_str(&render_field_line(key, value));
+                out.push_str(&line_for(key));
                 out.push_str(line_ending(full, ending));
                 replaced = true;
                 index = skip_field_tail(&lines, index + 1);
@@ -658,6 +735,41 @@ fn deeper_than_follows(lines: &[(&str, &str)], start: usize, key_indent: usize) 
         return indent_width(text) > key_indent;
     }
     false
+}
+
+fn closing_fence_index(lines: &[(&str, &str)]) -> Option<usize> {
+    let mut in_frontmatter = false;
+    for (index, (text, _)) in lines.iter().enumerate() {
+        if !in_frontmatter {
+            in_frontmatter = fence_line(text);
+            continue;
+        }
+        if fence_line(text) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+fn replace_markdown_body(content: &str, body: &str) -> Result<String, String> {
+    let lines = split_kept_lines(content);
+    let ending = default_ending(&lines);
+    let Some(close_at) = closing_fence_index(&lines) else {
+        return Err("missing YAML frontmatter".to_owned());
+    };
+    let mut out = String::new();
+    for (_, full) in lines.iter().take(close_at + 1) {
+        out.push_str(full);
+    }
+    if !out.ends_with('\n') {
+        out.push_str(ending);
+    }
+    out.push_str(ending);
+    out.push_str(body);
+    if !body.ends_with('\n') {
+        out.push_str(ending);
+    }
+    Ok(out)
 }
 
 fn split_kept_lines(content: &str) -> Vec<(&str, &str)> {
@@ -1080,6 +1192,69 @@ mod tests {
     }
 
     #[test]
+    fn replace_keeps_keys_and_body_the_caller_did_not_set() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &path,
+            "---\nname: demo\ndescription: first\ntriggers:\n  - git\n  - commit\nlicense: MIT\nallowed-tools: Read\nmetadata:\n  origin: community\ndisable-model-invocation: true\nuser-invocable: false\n---\n\nKeep this body.\n",
+        )
+        .expect("fixture");
+        write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "second",
+                body: None,
+                user_invocable: None,
+                replace: true,
+            },
+        )
+        .expect("replace");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(!text.contains("Instructions for the agent."), "{text}");
+        let skill = parse_skill(&text).expect("parse");
+        assert_eq!(skill.description, "second");
+        assert_eq!(skill.triggers, vec!["git".to_owned(), "commit".to_owned()]);
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.allowed_tools.as_deref(), Some("Read"));
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert!(skill.disable_model_invocation);
+        assert!(!skill.user_invocable);
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+
+        write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "second",
+                body: Some("Fresh body."),
+                user_invocable: Some(true),
+                replace: true,
+            },
+        )
+        .expect("replace set fields");
+        let text = std::fs::read_to_string(&path).expect("read set");
+        let skill = parse_skill(&text).expect("parse set");
+        assert_eq!(skill.description, "second");
+        assert_eq!(skill.triggers, vec!["git".to_owned(), "commit".to_owned()]);
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.allowed_tools.as_deref(), Some("Read"));
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert!(skill.disable_model_invocation);
+        assert!(skill.user_invocable);
+        assert_eq!(skill.content.trim_end(), "Fresh body.");
+        assert!(!text.contains("Instructions for the agent."), "{text}");
+    }
+
+    #[test]
     fn set_skill_frontmatter_field_quotes_one_description() {
         let root = tempfile::tempdir().expect("root");
         let written = write_skill_package_with(
@@ -1203,6 +1378,43 @@ mod tests {
             .expect_err("missing fence");
         assert!(err.contains("missing YAML frontmatter"), "{err}");
         assert_eq!(std::fs::read(&written).expect("read"), b"no fence\n");
+    }
+
+    #[test]
+    fn set_skill_frontmatter_field_sets_invocation_flags() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &path,
+            "---\nname: demo\ndescription: first\nlicense: MIT\nuser-invocable: true\ndisable-model-invocation: false\n---\n\nKeep this body.\n",
+        )
+        .expect("fixture");
+        set_skill_frontmatter_field(root.path(), "demo", "user-invocable", "false").expect("user");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let skill = parse_skill(&text).expect("parse user");
+        assert!(!skill.user_invocable);
+        assert!(!skill.disable_model_invocation);
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+
+        set_skill_frontmatter_field(root.path(), "demo", "disable-model-invocation", "true")
+            .expect("disable");
+        let text = std::fs::read_to_string(&path).expect("read");
+        let skill = parse_skill(&text).expect("parse disable");
+        assert!(skill.disable_model_invocation);
+        assert!(!skill.user_invocable);
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+
+        let before = std::fs::read(&path).expect("before");
+        let bad = set_skill_frontmatter_field(root.path(), "demo", "user-invocable", "yes")
+            .expect_err("yes");
+        assert!(bad.contains("expected true or false"), "{bad}");
+        let unknown =
+            set_skill_frontmatter_field(root.path(), "demo", "author", "Ada").expect_err("author");
+        assert!(unknown.contains("unknown frontmatter field:"), "{unknown}");
+        assert_eq!(std::fs::read(&path).expect("after"), before);
     }
 
     #[test]
