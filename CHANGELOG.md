@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0](https://github.com/craftbag/craftbag/compare/v0.6.0...v0.7.0) (2026-12-13)
+
+
+### Features
+
+* **skill:** keep unset replace fields and set invocation flags ([#496](https://github.com/craftbag/craftbag/issues/496)) ([3da4b34](https://github.com/craftbag/craftbag/commit/3da4b341653b624e9de5ed4768caf01ef74d9fcb)), closes [#491](https://github.com/craftbag/craftbag/issues/491) [#492](https://github.com/craftbag/craftbag/issues/492)
+* **skill:** limit fields, write triggers, and edit one section ([#498](https://github.com/craftbag/craftbag/issues/498)) ([2defcaf](https://github.com/craftbag/craftbag/commit/2defcafd35040d30715fe1d45910eba903d9b9a8)), closes [#493](https://github.com/craftbag/craftbag/issues/493) [#494](https://github.com/craftbag/craftbag/issues/494) [#495](https://github.com/craftbag/craftbag/issues/495)
+
+
+### Bug Fixes
+
+* **skill:** quote scalars, keep empty triggers, and honor fences ([#503](https://github.com/craftbag/craftbag/issues/503)) ([cee6d92](https://github.com/craftbag/craftbag/commit/cee6d92f25074744184bf54ded4853b2fd40fa0b)), closes [#499](https://github.com/craftbag/craftbag/issues/499) [#500](https://github.com/craftbag/craftbag/issues/500) [#501](https://github.com/craftbag/craftbag/issues/501) [#502](https://github.com/craftbag/craftbag/issues/502)
+
 ## [0.6.0](https://github.com/craftbag/craftbag/compare/v0.5.0...v0.6.0) (2026-12-12)
 
 
