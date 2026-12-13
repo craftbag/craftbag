@@ -32,10 +32,11 @@ pub struct Skill {
     /// Short description of what the skill provides (from frontmatter).
     /// agentskills: required, max 1024 characters.
     pub description: String,
-    /// Trigger phrases that activate this skill (host extension). Empty
-    /// means always-active unless
+    /// Trigger phrases that activate this skill (host extension). An empty
+    /// vec means always-active unless
     /// [`SkillSource::empty_triggers_not_always_active`] (compat vendors
-    /// `claude` / `cursor` / `grok`).
+    /// `claude` / `cursor` / `grok`). A quoted empty item is stored as
+    /// `""`. It does not match, and it does not count as an empty vec.
     #[serde(default)]
     pub triggers: Vec<String>,
     /// The Markdown body content injected into the prompt.
