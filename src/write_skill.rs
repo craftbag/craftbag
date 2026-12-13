@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ParseError;
 use crate::parse::{
-    normalize_skill_name, skill_names_equal, validate_skill_name, yaml_fence_line_ok,
+    normalize_skill_name, opening_fence_prefix, skill_names_equal, unquoted_yaml_flow_collection,
+    validate_skill_name, yaml_block_scalar_style, yaml_fence_line_ok,
     yaml_plain_scalar_needs_quotes,
 };
 
@@ -13,9 +14,10 @@ use crate::parse::{
 ///
 /// `name` is always a double-quoted scalar, so `on` and `null` load as
 /// text. `description` is quoted when the bare word would be a YAML
-/// boolean or null, or when it contains `#`, a quote, or a newline.
-/// Any other description stays plain, which is how `craftbag new demo`
-/// writes its placeholder. An IO error names the path.
+/// boolean or null, when it contains `#`, a quote, or a newline, or
+/// when it is a block header, a flow collection, or has surrounding
+/// space. Any other description stays plain, which is how
+/// `craftbag new demo` writes its placeholder. An IO error names the path.
 /// The name must pass [`validate_skill_name`] after NFKC. An NFKC-equal
 /// directory in `root`, including an empty one, is
 /// `skill already exists:` and that directory's path. The exact
@@ -58,8 +60,10 @@ pub struct SkillPackageWrite<'a> {
 /// Quoting, the name check, and the NFKC sibling refusal match
 /// [`write_skill_package`].
 /// On replace, a field the caller did not set stays, and `body: None`
-/// keeps the existing body. A different NFKC sibling is still
-/// `skill already exists:`.
+/// keeps the existing body. That still holds when the opening `---` has
+/// a leading indent or a BOM that [`crate::parse_skill`] accepts. A file
+/// with no frontmatter is still refused, and the file is not replaced.
+/// A different NFKC sibling is still `skill already exists:`.
 /// A description longer than 1024 characters, or a compatibility longer
 /// than 500 characters, is refused with the same error as
 /// [`crate::parse_skill`] and does not change the file.
@@ -114,8 +118,11 @@ pub fn write_skill_package_with(
 ///
 /// String fields are `description`, `license`, `compatibility`,
 /// `allowed-tools`, `argument-hint`, and `when-to-use`. Quoting matches
-/// [`write_skill_package`]. `user-invocable` and `disable-model-invocation`
-/// take `true` or `false` and leave the other keys and the body in place.
+/// [`write_skill_package`]. A block header, a flow collection, and
+/// surrounding space are quoted the same way as `#`, so `parse_skill`
+/// returns the string the caller passed. `user-invocable` and
+/// `disable-model-invocation` take `true` or `false` and leave the other
+/// keys and the body in place.
 /// A different NFKC sibling is still `skill already exists:`.
 pub fn set_skill_frontmatter_field(
     root: &Path,
@@ -168,6 +175,7 @@ pub fn set_skill_metadata_field(
 ///
 /// It replaces the `triggers` sequence, quotes each item the way a
 /// description is quoted, and leaves the other keys and the body in place.
+/// An empty item is kept as one trigger, including the quoted form `- ""`.
 /// A different NFKC sibling is still `skill already exists:`.
 pub fn set_skill_triggers(root: &Path, name: &str, triggers: &[&str]) -> Result<PathBuf, String> {
     let (_name, package) = prepared_package(root, name)?;
@@ -226,11 +234,15 @@ fn apply_replace(
     name: &str,
     spec: &SkillPackageWrite<'_>,
 ) -> Result<String, String> {
-    if closing_fence_index(&split_kept_lines(content)).is_none() {
-        return Ok(render_skill_markdown(name, spec));
+    let (prefix, editable) = match opening_fence_prefix(content) {
+        Some((prefix, rest)) => (prefix, rest),
+        None => ("", content),
+    };
+    if closing_fence_index(&split_kept_lines(editable)).is_none() {
+        return Err("missing YAML frontmatter".to_owned());
     }
     let quoted_name = quote_yaml_double(name);
-    let mut text = rewrite_frontmatter_lines(content, "name", ["name", "name"], |_| {
+    let mut text = rewrite_frontmatter_lines(editable, "name", ["name", "name"], |_| {
         format!("name: {quoted_name}")
     })?;
     text = rewrite_frontmatter_field(&text, "description", spec.description)?;
@@ -241,7 +253,13 @@ fn apply_replace(
     if let Some(body) = spec.body {
         text = replace_markdown_body(&text, body)?;
     }
-    Ok(text)
+    if prefix.is_empty() {
+        return Ok(text);
+    }
+    let mut out = String::with_capacity(prefix.len() + text.len());
+    out.push_str(prefix);
+    out.push_str(&text);
+    Ok(out)
 }
 
 fn render_skill_markdown(name: &str, file: &SkillPackageWrite<'_>) -> String {
@@ -272,11 +290,14 @@ fn render_skill_markdown(name: &str, file: &SkillPackageWrite<'_>) -> String {
     out
 }
 
-fn description_needs_quotes(description: &str) -> bool {
-    yaml_plain_scalar_needs_quotes(description)
-        || description
+fn description_needs_quotes(value: &str) -> bool {
+    yaml_plain_scalar_needs_quotes(value)
+        || value
             .chars()
             .any(|c| matches!(c, '#' | '"' | '\'' | '\n' | '\r'))
+        || yaml_block_scalar_style(value).is_some()
+        || unquoted_yaml_flow_collection(value)
+        || value.trim() != value
 }
 
 fn quote_yaml_double(raw: &str) -> String {
@@ -1124,6 +1145,26 @@ mod tests {
     }
 
     #[test]
+    fn empty_quoted_trigger_round_trips() {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(
+            &path,
+            "---\nname: demo\ndescription: first\nlicense: MIT\n---\n\nKeep this body.\n",
+        )
+        .expect("fixture");
+        set_skill_triggers(root.path(), "demo", &[""]).expect("triggers");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("\n  - \"\"\n"), "{text}");
+        let skill = parse_skill(&text).expect("parse");
+        assert_eq!(skill.triggers, vec!["".to_owned()]);
+        assert_eq!(skill.description, "first");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+    }
+
+    #[test]
     fn write_quotes_bool_words_and_leaves_a_normal_description_plain() {
         let root = tempfile::tempdir().expect("root");
         let written = write_skill_package(root.path(), "on", "yes").expect("write");
@@ -1229,6 +1270,51 @@ mod tests {
             let skill = parse_skill(&text).unwrap_or_else(|e| panic!("{description}: {e}\n{text}"));
             assert_eq!(skill.description, description, "{text}");
         }
+    }
+
+    #[test]
+    fn write_skill_package_quotes_block_and_flow_scalars() {
+        let root = tempfile::tempdir().expect("root");
+        let written = write_skill_package(root.path(), "demo", "|").expect("pipe");
+        let text = std::fs::read_to_string(&written).expect("read pipe");
+        assert!(text.contains("description: \"|\""), "{text}");
+        let skill = parse_skill(&text).expect("parse pipe");
+        assert_eq!(skill.description, "|");
+
+        set_skill_frontmatter_field(root.path(), "demo", "description", "[one]").expect("brackets");
+        let text = std::fs::read_to_string(&written).expect("read brackets");
+        assert!(text.contains("description: \"[one]\""), "{text}");
+        let skill = parse_skill(&text).expect("parse brackets");
+        assert_eq!(skill.description, "[one]");
+
+        set_skill_frontmatter_field(root.path(), "demo", "description", "  padded  ")
+            .expect("padded");
+        let text = std::fs::read_to_string(&written).expect("read padded");
+        assert!(text.contains("description: \"  padded  \""), "{text}");
+        let skill = parse_skill(&text).expect("parse padded");
+        assert_eq!(skill.description, "  padded  ");
+
+        set_skill_frontmatter_field(root.path(), "demo", "license", ">").expect("license");
+        let text = std::fs::read_to_string(&written).expect("read license");
+        assert!(text.contains("license: \">\""), "{text}");
+        let skill = parse_skill(&text).expect("parse license");
+        assert_eq!(skill.license.as_deref(), Some(">"));
+
+        set_skill_frontmatter_field(root.path(), "demo", "description", "|-").expect("chomp");
+        let text = std::fs::read_to_string(&written).expect("read chomp");
+        assert!(text.contains("description: \"|-\""), "{text}");
+        let skill = parse_skill(&text).expect("parse chomp");
+        assert_eq!(skill.description, "|-");
+
+        set_skill_frontmatter_field(root.path(), "demo", "description", "{a: b}")
+            .expect("flow map");
+        let text = std::fs::read_to_string(&written).expect("read flow map");
+        assert!(text.contains("description: \"{a: b}\""), "{text}");
+        assert!(text.contains("name: \"demo\""), "{text}");
+        assert!(text.contains("Instructions for the agent."), "{text}");
+        let skill = parse_skill(&text).expect("parse flow map");
+        assert_eq!(skill.description, "{a: b}");
+        assert_eq!(skill.license.as_deref(), Some(">"));
     }
 
     #[test]
@@ -1406,6 +1492,102 @@ mod tests {
         assert!(skill.user_invocable);
         assert_eq!(skill.content.trim_end(), "Fresh body.");
         assert!(!text.contains("Instructions for the agent."), "{text}");
+    }
+
+    fn replace_prefixed_once(prefix: &str) -> (tempfile::TempDir, String) {
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        let original = format!(
+            "{prefix}---\nname: demo\ndescription: first\nlicense: MIT\n---\n\nKeep this body.\n"
+        );
+        std::fs::write(&path, original).expect("fixture");
+        write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "second",
+                body: None,
+                user_invocable: None,
+                replace: true,
+            },
+        )
+        .expect("replace");
+        let text = std::fs::read_to_string(&path).expect("read");
+        (root, text)
+    }
+
+    fn assert_prefixed_replace(text: &str, prefix: &str) {
+        assert!(text.starts_with(&format!("{prefix}---")), "{text}");
+        assert!(!text.contains("Instructions for the agent."), "{text}");
+        assert!(!text.contains("description: first"), "{text}");
+        let skill = parse_skill(text).expect("parse");
+        assert_eq!(skill.description, "second");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+    }
+
+    #[test]
+    fn replace_keeps_keys_when_the_opening_fence_is_indented() {
+        let (root, text) = replace_prefixed_once("   ");
+        assert_prefixed_replace(&text, "   ");
+        write_skill_package_with(
+            root.path(),
+            "demo",
+            &SkillPackageWrite {
+                description: "second",
+                body: Some("Fresh body."),
+                user_invocable: Some(true),
+                replace: true,
+            },
+        )
+        .expect("replace set fields");
+        let text =
+            std::fs::read_to_string(root.path().join("demo").join("SKILL.md")).expect("read");
+        assert!(text.starts_with("   ---"), "{text}");
+        assert!(!text.contains("Instructions for the agent."), "{text}");
+        let skill = parse_skill(&text).expect("parse set");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.content.trim_end(), "Fresh body.");
+        assert!(skill.user_invocable);
+    }
+
+    #[test]
+    fn replace_keeps_keys_when_a_bom_follows_indent() {
+        for prefix in ["  \u{feff}", "\u{feff}   "] {
+            let (_root, text) = replace_prefixed_once(prefix);
+            assert_prefixed_replace(&text, prefix);
+        }
+    }
+
+    #[test]
+    fn replace_refuses_a_file_without_frontmatter() {
+        let fixtures: &[&[u8]] = &[
+            b"no fence\n",
+            b"---\nname: demo\ndescription: first\n",
+            b"   ---\nname: demo\ndescription: first\n   ---\n\nKeep this body.\n",
+        ];
+        for original in fixtures {
+            let root = tempfile::tempdir().expect("root");
+            let path = root.path().join("demo").join("SKILL.md");
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            std::fs::write(&path, original).expect("fixture");
+            let err = write_skill_package_with(
+                root.path(),
+                "demo",
+                &SkillPackageWrite {
+                    description: "second",
+                    body: None,
+                    user_invocable: None,
+                    replace: true,
+                },
+            )
+            .expect_err("missing frontmatter");
+            assert!(err.contains("missing YAML frontmatter"), "{err}");
+            assert_eq!(std::fs::read(&path).expect("read"), *original);
+            let text = String::from_utf8(original.to_vec()).expect("utf8");
+            assert!(!text.contains("Instructions for the agent."), "{text}");
+        }
     }
 
     #[test]

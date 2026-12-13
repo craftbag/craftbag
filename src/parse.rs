@@ -228,15 +228,26 @@ fn find_yaml_close(after_open: &str) -> Option<usize> {
     None
 }
 
-/// Split `--- yaml --- body`. Parse, peek, and unknown-key scan share
-/// this so a delimiter change cannot drift across those paths.
-fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
+/// Leading whitespace and U+FEFF, in any order, before an opening `---`.
+/// Same trim as `split_frontmatter`, not a BOM-only strip.
+/// `None` when the first line after that trim is not a fence.
+pub(crate) fn opening_fence_prefix(content: &str) -> Option<(&str, &str)> {
     // U+FEFF is not White_Space, so trim_start leaves a leading BOM.
-    let trimmed = content.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
-    let first_end = trimmed.find('\n').unwrap_or(trimmed.len());
-    if !yaml_fence_line_ok(&trimmed[..first_end]) {
+    let rest = content.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let line_end = rest.find('\n').unwrap_or(rest.len());
+    if !yaml_fence_line_ok(&rest[..line_end]) {
         return None;
     }
+    let prefix_len = content.len() - rest.len();
+    Some((&content[..prefix_len], rest))
+}
+
+/// Split `--- yaml --- body`. Parse, peek, unknown-key scan, and the
+/// section heading scan share this so a delimiter change cannot drift
+/// across those paths.
+fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
+    let (_, trimmed) = opening_fence_prefix(content)?;
+    let first_end = trimmed.find('\n').unwrap_or(trimmed.len());
     // Keep the newline that ends the open fence. Stripping every leading
     // newline made `---\n---\n` look like a missing close: the close search
     // only sees a fence after `\n`.
@@ -260,6 +271,18 @@ fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
     let close_line_end = after_close.find('\n').unwrap_or(after_close.len());
     let body = after_close[close_line_end..].trim_start_matches(['\r', '\n']);
     Some((yaml, body))
+}
+
+/// Byte start of the body suffix from `split_frontmatter`.
+/// `0` when the pair does not close, so a missing close is not skipped.
+pub(crate) fn frontmatter_body_offset(content: &str) -> usize {
+    let Some((_, body)) = split_frontmatter(content) else {
+        return 0;
+    };
+    let offset = content.len() - body.len();
+    debug_assert!(content.is_char_boundary(offset));
+    debug_assert!(content[offset..].starts_with(body));
+    offset
 }
 
 fn fence_starts(text: &str) -> bool {
@@ -599,7 +622,7 @@ fn quoted_yaml_scalar(raw: &str) -> bool {
 }
 
 /// Unquoted flow sequence or flow map. Quoted text may contain brackets.
-fn unquoted_yaml_flow_collection(raw: &str) -> bool {
+pub(crate) fn unquoted_yaml_flow_collection(raw: &str) -> bool {
     let s = raw.trim();
     if s.starts_with('"') || s.starts_with('\'') {
         return false;
@@ -1011,17 +1034,16 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                     }
                 }
                 "triggers" => {
-                    if value.is_empty() {
+                    // A quoted "" is one finished trigger. It does not open a block list.
+                    if quoted_yaml_scalar(raw_value) {
+                        reject_nested_key_after_value("triggers", "a string", &mut lines)?;
+                        triggers.push(value);
+                    } else if value.is_empty() {
                         in_triggers = true;
                     } else if !unquoted_yaml_null(raw_value) {
-                        if quoted_yaml_scalar(raw_value) {
-                            reject_nested_key_after_value("triggers", "a string", &mut lines)?;
-                            triggers.push(value);
-                        } else {
-                            let folded = extend_plain_scalar(&value, field_text, &mut lines);
-                            reject_nested_key_after_value("triggers", "a string", &mut lines)?;
-                            push_inline_triggers(&mut triggers, &folded)?;
-                        }
+                        let folded = extend_plain_scalar(&value, field_text, &mut lines);
+                        reject_nested_key_after_value("triggers", "a string", &mut lines)?;
+                        push_inline_triggers(&mut triggers, &folded)?;
                     }
                 }
                 "license" => {
@@ -1150,7 +1172,7 @@ fn reject_block_header_with_trailing_text(key: &str, raw_value: &str) -> Result<
     )))
 }
 
-fn yaml_block_scalar_style(value: &str) -> Option<char> {
+pub(crate) fn yaml_block_scalar_style(value: &str) -> Option<char> {
     let v = value.trim();
     let mut chars = v.chars();
     let first = chars.next()?;
@@ -1638,6 +1660,8 @@ fn push_trigger_block_lines(triggers: &mut Vec<String>, block: &str) {
 /// A quoted list item is finished. A plain item folds the following
 /// indented lines into one phrase. Triggers are not paragraphs, so a
 /// blank line inside the item still joins with a space.
+/// A quoted empty scalar is kept, and a comment item or other blank
+/// plain item is not.
 fn push_wrapped_trigger_item<'a, I>(
     triggers: &mut Vec<String>,
     item: &str,
@@ -1647,11 +1671,12 @@ fn push_wrapped_trigger_item<'a, I>(
 {
     let raw_item = strip_yaml_inline_comment(item);
     let mut text = unquote_yaml_scalar(raw_item);
-    if text.is_empty() {
-        return;
-    }
+    // A quoted "" is one trigger. A comment item is not.
     if quoted_yaml_scalar(raw_item) || yaml_block_scalar_style(raw_item.trim()).is_some() {
         triggers.push(text);
+        return;
+    }
+    if text.is_empty() {
         return;
     }
     if let Some(folded) = pull_plain_continuations(lines) {
@@ -1680,9 +1705,10 @@ fn push_inline_triggers(triggers: &mut Vec<String>, raw: &str) -> Result<(), Par
             )));
         }
         let item = unquote_yaml_scalar(raw_part);
-        if !item.is_empty() {
-            triggers.push(item.to_owned());
+        if item.is_empty() && !quoted_yaml_scalar(raw_part) {
+            continue;
         }
+        triggers.push(item);
     }
     Ok(())
 }
@@ -2487,6 +2513,148 @@ body
         assert!(
             err.to_string().contains("extra"),
             "next line must stay an error: {err}"
+        );
+    }
+
+    #[test]
+    fn quoted_empty_trigger_item_is_kept() {
+        let input = "\
+---
+name: demo
+description: first
+triggers:
+  - \"\"
+  - ''
+  - git
+license: MIT
+---
+
+Keep this body.
+";
+        let skill = parse_skill(input).expect("quoted empty items");
+        assert_eq!(
+            skill.triggers,
+            vec!["".to_owned(), "".to_owned(), "git".to_owned()]
+        );
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.content.trim_end(), "Keep this body.");
+
+        let noted = "\
+---
+name: demo
+description: first
+triggers:
+  - \"\" # note
+---
+body
+";
+        let skill = parse_skill(noted).expect("quoted empty with a comment");
+        assert_eq!(skill.triggers, vec!["".to_owned()]);
+    }
+
+    #[test]
+    fn quoted_empty_trigger_does_not_swallow_the_next_line() {
+        let input = "\
+---
+name: demo
+description: first
+triggers:
+  - \"\"
+    extra
+---
+body
+";
+        let err = parse_skill(input).expect_err("quoted empty is finished");
+        assert!(err.to_string().contains("extra"), "{err}");
+    }
+
+    #[test]
+    fn comment_trigger_item_is_not_an_empty_trigger() {
+        let input = "\
+---
+name: demo
+description: first
+triggers:
+  - # note
+  - git
+---
+body
+";
+        let skill = parse_skill(input).expect("comment item");
+        assert_eq!(skill.triggers, vec!["git".to_owned()]);
+    }
+
+    #[test]
+    fn flow_quoted_empty_trigger_is_kept() {
+        let cases: &[(&str, &[&str])] = &[
+            ("[\"\"]", &[""]),
+            ("['']", &[""]),
+            ("[\"\", git]", &["", "git"]),
+            ("[]", &[]),
+            ("[git,]", &["git"]),
+            ("[git,,rebase]", &["git", "rebase"]),
+            ("[null, \"\"]", &[""]),
+        ];
+        for &(value, expect) in cases {
+            let input =
+                format!("---\nname: demo\ndescription: first\ntriggers: {value}\n---\nbody\n");
+            let skill = parse_skill(&input).unwrap_or_else(|err| panic!("{value}: {err}"));
+            let owned: Vec<String> = expect.iter().map(|item| (*item).to_owned()).collect();
+            assert_eq!(skill.triggers, owned, "{value}");
+        }
+    }
+
+    #[test]
+    fn scalar_quoted_empty_trigger_is_one_item() {
+        for value in ["\"\"", "''"] {
+            let input = format!(
+                "---\nname: demo\ndescription: first\ntriggers: {value}\nlicense: MIT\n---\n\nKeep this body.\n"
+            );
+            let skill = parse_skill(&input).unwrap_or_else(|err| panic!("{value}: {err}"));
+            assert_eq!(skill.triggers, vec!["".to_owned()], "{value}");
+            assert_eq!(skill.license.as_deref(), Some("MIT"), "{value}");
+            assert_eq!(skill.content.trim_end(), "Keep this body.", "{value}");
+        }
+
+        let bare = "\
+---
+name: demo
+description: first
+triggers:
+  - git
+---
+body
+";
+        let skill = parse_skill(bare).expect("bare list");
+        assert_eq!(skill.triggers, vec!["git".to_owned()]);
+
+        let null = "\
+---
+name: demo
+description: first
+triggers: null
+---
+body
+";
+        let skill = parse_skill(null).expect("null");
+        assert!(skill.triggers.is_empty(), "{:?}", skill.triggers);
+
+        let nested = "\
+---
+name: demo
+description: first
+triggers: \"\"
+  - git
+---
+body
+";
+        let err = parse_skill(nested).expect_err("quoted scalar is finished");
+        let msg = err.to_string();
+        assert!(
+            matches!(err, ParseError::InvalidYaml(_))
+                && msg.contains("expected `key: value`")
+                && msg.contains("- git"),
+            "{msg}"
         );
     }
 

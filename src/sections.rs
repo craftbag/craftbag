@@ -6,6 +6,7 @@
 //! [`WHOLE_BODY_CHEAPER_TOKENS`] the whole body is cheaper than outline
 //! then section. Does not read `scripts/` / `references/` / `assets/`.
 
+use crate::parse::frontmatter_body_offset;
 use crate::sanitize_error_token;
 
 /// Cheap heuristic used by agentskills-core `estimate_tokens`.
@@ -56,6 +57,8 @@ pub fn estimate_tokens(text: &str) -> usize {
 /// heading of any level. ATX lines inside a fenced ` ``` ` / `~~~ `
 /// block are not headings. A section replace and a bullet insert use
 /// this fence rule, so a heading inside a fence is not a section boundary.
+/// A `#` line between the frontmatter fences is not a heading either,
+/// including one with up to three leading spaces.
 pub fn split_sections(content: &str) -> Vec<SkillSection> {
     let headings = atx_offsets(content);
     let mut out = Vec::new();
@@ -172,7 +175,13 @@ fn atx_offsets(content: &str) -> Vec<AtxAt> {
     let mut headings = Vec::new();
     let mut offset = 0;
     let mut fence: Option<(u8, usize)> = None;
+    let body_at = frontmatter_body_offset(content);
     for line in content.split_inclusive('\n') {
+        let line_start = offset;
+        offset += line.len();
+        if line_start < body_at {
+            continue;
+        }
         if let Some((ch, n)) = fence {
             if closes_fence(line, ch, n) {
                 fence = None;
@@ -181,12 +190,11 @@ fn atx_offsets(content: &str) -> Vec<AtxAt> {
             fence = Some(open);
         } else if let Some((level, title)) = atx_heading(line) {
             headings.push(AtxAt {
-                start: offset,
+                start: line_start,
                 level,
                 title,
             });
         }
-        offset += line.len();
     }
     headings
 }
@@ -612,5 +620,101 @@ Use it.
         let sections = split_sections(body);
         let keys: Vec<&str> = sections.iter().map(|s| s.key.as_str()).collect();
         assert_eq!(keys, ["one", "two"], "keys={keys:?}");
+    }
+
+    #[test]
+    fn replace_section_ignores_a_frontmatter_comment() {
+        let fixtures = ["# Notes", "  # Notes"];
+        for comment in fixtures {
+            let content = format!(
+                "---\nname: demo\ndescription: first\n{comment}\nlicense: MIT\n---\n\n## Notes\n\nreal\n"
+            );
+            assert_frontmatter_comment_is_not_a_section(&content, comment);
+        }
+    }
+
+    fn assert_frontmatter_comment_is_not_a_section(content: &str, comment: &str) {
+        let sections = split_sections(content);
+        let notes: Vec<_> = sections
+            .iter()
+            .filter(|section| section.title == "Notes")
+            .collect();
+        assert_eq!(notes.len(), 1, "{content}");
+        assert_eq!(notes[0].level, 2, "{content}");
+        let preamble = sections
+            .iter()
+            .find(|section| section.key == "preamble")
+            .expect("preamble");
+        assert!(preamble.body.contains("license: MIT"), "{}", preamble.body);
+        assert!(
+            preamble.body.lines().any(|line| line == comment),
+            "comment {comment:?} missing from preamble: {}",
+            preamble.body
+        );
+        let outline = outline_of(content);
+        assert_eq!(outline.sections.len(), 2, "{content}");
+        assert_eq!(outline.whole_tokens, estimate_tokens(content.trim()));
+        let by_slug = skill_section(content, "notes").expect("notes");
+        assert_eq!(by_slug.level, 2);
+        assert!(skill_section(content, "Notes").is_err());
+
+        let replaced = replace_section(content, "Notes", "replaced").expect("replace");
+        assert_frontmatter_lines_stay(&replaced, comment);
+        let notes = split_sections(&replaced)
+            .into_iter()
+            .find(|section| section.title == "Notes")
+            .expect("notes");
+        assert_eq!(notes.level, 2);
+        assert!(notes.body.contains("replaced"), "{}", notes.body);
+        assert!(
+            !notes.body.lines().any(|line| line == "real"),
+            "{}",
+            notes.body
+        );
+        assert!(!notes.body.contains("license: MIT"), "{}", notes.body);
+
+        let updated = add_bullet(content, "Notes", "one more").expect("bullet");
+        assert_frontmatter_lines_stay(&updated, comment);
+        let heading_at = updated.find("## Notes").expect("heading");
+        let bullet_at = updated.find("- one more").expect("bullet");
+        assert!(bullet_at > heading_at, "{updated}");
+        let notes = split_sections(&updated)
+            .into_iter()
+            .find(|section| section.title == "Notes")
+            .expect("notes");
+        assert_eq!(notes.level, 2);
+        assert!(
+            notes.body.lines().any(|line| line == "real"),
+            "{}",
+            notes.body
+        );
+        assert!(notes.body.contains("- one more"), "{}", notes.body);
+        assert!(!notes.body.contains("license: MIT"), "{}", notes.body);
+        let body_heading = notes.body.find("## Notes").expect("heading");
+        let body_bullet = notes.body.find("- one more").expect("bullet");
+        assert!(body_bullet > body_heading, "{}", notes.body);
+    }
+
+    fn assert_frontmatter_lines_stay(text: &str, comment: &str) {
+        assert!(text.contains("name: demo"), "{text}");
+        assert!(text.contains("description: first"), "{text}");
+        assert!(text.contains("license: MIT"), "{text}");
+        assert!(text.lines().any(|line| line == comment), "{text}");
+        let notes_at = text
+            .lines()
+            .position(|line| line == "## Notes")
+            .expect("heading");
+        let before = text
+            .lines()
+            .take(notes_at)
+            .filter(|line| *line == "---")
+            .count();
+        let after = text
+            .lines()
+            .skip(notes_at)
+            .filter(|line| *line == "---")
+            .count();
+        assert_eq!(before, 2, "{text}");
+        assert_eq!(after, 0, "{text}");
     }
 }
