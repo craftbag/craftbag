@@ -404,6 +404,41 @@ pub(super) fn same_walk_root(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Canonicalize a walk root, then peel a Windows `\\?\` prefix.
+///
+/// `std::fs::canonicalize` on Windows prefixes verbatim paths. Extra-path
+/// and `$HOME` rows stay unprefixed, so implicit cwd-to-git `list` JSON
+/// otherwise used a different spelling of the same file.
+pub(super) fn canonicalize_walk_root(path: &Path) -> PathBuf {
+    match path.canonicalize() {
+        Ok(canon) => strip_verbatim_prefix(canon),
+        Err(_) => lexical_normalize(path),
+    }
+}
+
+/// Peel `\\?\C:\` and `\\?\UNC\` so host JSON matches extra-path rows.
+pub(super) fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    #[cfg(windows)]
+    {
+        const VERBATIM: &str = r"\\?\";
+        const UNC: &str = r"UNC\";
+        let shown = path.to_string_lossy();
+        if let Some(rest) = shown.strip_prefix(VERBATIM) {
+            if let Some(unc) = rest.strip_prefix(UNC) {
+                let mut out = String::from(r"\\");
+                out.push_str(unc);
+                return PathBuf::from(out);
+            }
+            return PathBuf::from(rest);
+        }
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        path
+    }
+}
+
 /// True when `$HOME` is already in the cwd-to-git walk, so implicit
 /// home `.agents` / vendor trees must not be loaded or watched again.
 pub(super) fn implicit_home_already_walked(cwd_walk: &[PathBuf], home: &Path) -> bool {

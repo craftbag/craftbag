@@ -33,9 +33,9 @@ use super::load::{
     skill_md_inode_exists, skip_if_dir_escapes,
 };
 use super::path::{
-    ArgExpand, IgnorePrefix, expand_extra_path_arg, expand_ignore_list, expand_user_skills_dir,
-    implicit_home_already_walked, lexical_normalize, nonempty_home, path_is_ignored, stays_under,
-    tilde_leaves_home, tilde_without_home, walk_cwd_to_git_root,
+    ArgExpand, IgnorePrefix, canonicalize_walk_root, expand_extra_path_arg, expand_ignore_list,
+    expand_user_skills_dir, implicit_home_already_walked, nonempty_home, path_is_ignored,
+    stays_under, tilde_leaves_home, tilde_without_home, walk_cwd_to_git_root,
 };
 
 /// Discover skills for `cwd` using the host-neutral root matrix.
@@ -82,9 +82,7 @@ pub fn discover(cwd: &Path, opts: &DiscoveryOptions) -> DiscoveryReport {
 /// that collapses after whitespace trim is omitted (same refuse as
 /// [`discover`]).
 pub fn watch_dirs(cwd: &Path, opts: &DiscoveryOptions) -> Vec<PathBuf> {
-    let cwd = cwd
-        .canonicalize()
-        .unwrap_or_else(|_| lexical_normalize(cwd));
+    let cwd = canonicalize_walk_root(cwd);
     let ignore = expand_ignore_list(&cwd, &opts.ignore);
     let mut out = Vec::new();
     // Only existing directories. A notify watch on a missing
@@ -223,9 +221,7 @@ pub fn format_watch_dirs(dirs: &[PathBuf]) -> String {
 /// skip. An existing directory or `SKILL.md` file is a watch root, not
 /// a skip here, even when a later load would skip a file inside it.
 pub fn watch_host_skips(cwd: &Path, opts: &DiscoveryOptions) -> Vec<SkillSkip> {
-    let cwd = cwd
-        .canonicalize()
-        .unwrap_or_else(|_| lexical_normalize(cwd));
+    let cwd = canonicalize_walk_root(cwd);
     let mut skips = Vec::new();
     for raw in &opts.ignore {
         if tilde_without_home(raw) {
@@ -326,9 +322,7 @@ pub fn present_disabled_vendors(cwd: &Path, opts: &DiscoveryOptions) -> Vec<&'st
     if !opts.implicit_roots {
         return Vec::new();
     }
-    let cwd = cwd
-        .canonicalize()
-        .unwrap_or_else(|_| lexical_normalize(cwd));
+    let cwd = canonicalize_walk_root(cwd);
     let mut roots = walk_cwd_to_git_root(&cwd);
     if let Some(home) = nonempty_home() {
         if !implicit_home_already_walked(&roots, &home) {
@@ -651,9 +645,7 @@ pub fn validate_path_with_options(path: &Path, strict: bool) -> ValidationReport
 }
 
 pub(super) fn discover_report(cwd: &Path, opts: &DiscoveryOptions) -> DiscoveryReport {
-    let cwd = cwd
-        .canonicalize()
-        .unwrap_or_else(|_| lexical_normalize(cwd));
+    let cwd = canonicalize_walk_root(cwd);
     let ignore = expand_ignore_list(&cwd, &opts.ignore);
     let mut skills = Vec::new();
     let mut skips = Vec::new();

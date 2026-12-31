@@ -2,8 +2,22 @@ use assert_cmd::Command;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+fn peel_verbatim(path: &Path) -> PathBuf {
+    let shown = path.to_string_lossy();
+    if let Some(rest) = shown.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest.strip_prefix(r"UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        return PathBuf::from(rest.to_string());
+    }
+    path.to_path_buf()
+}
+
 fn stdout_has_path(stdout: &str, want: &Path) -> bool {
-    stdout.lines().any(|l| Path::new(l) == want)
+    let want = peel_verbatim(want);
+    stdout
+        .lines()
+        .any(|line| peel_verbatim(Path::new(line)) == want)
 }
 
 fn list_json_source(stdout: &str, name: &str) -> String {
