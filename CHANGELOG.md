@@ -5,6 +5,18 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0](https://github.com/craftbag/craftbag/compare/v0.8.0...v0.9.0) (2026-12-31)
+
+
+### Features
+
+* **skill:** edit frontmatter from the parsed document ([#523](https://github.com/craftbag/craftbag/issues/523)) ([50e6c42](https://github.com/craftbag/craftbag/commit/50e6c424cf48f3c24bcae3344430da8e94d4e9e1)), refs [#513](https://github.com/craftbag/craftbag/issues/513) [#514](https://github.com/craftbag/craftbag/issues/514) [#515](https://github.com/craftbag/craftbag/issues/515) [#516](https://github.com/craftbag/craftbag/issues/516) [#517](https://github.com/craftbag/craftbag/issues/517) [#518](https://github.com/craftbag/craftbag/issues/518) [#519](https://github.com/craftbag/craftbag/issues/519) [#520](https://github.com/craftbag/craftbag/issues/520) [#521](https://github.com/craftbag/craftbag/issues/521) [#522](https://github.com/craftbag/craftbag/issues/522)
+
+
+### Bug Fixes
+
+* **skill:** round-trip empty scalars, metadata maps, preamble, and trigger blocks ([#526](https://github.com/craftbag/craftbag/issues/526)) ([572df0e](https://github.com/craftbag/craftbag/commit/572df0e2f4f6e8dff4907cde392fe84c5c61b3c8))
+
 ## [0.8.0](https://github.com/craftbag/craftbag/compare/v0.7.0...v0.8.0) (2026-12-31)
 
 
