@@ -379,6 +379,10 @@ fn readme_names_the_product_and_is_path_filtered() {
         "Getting started must name load --outline and --section"
     );
     assert!(
+        readme.contains("--strict"),
+        "Getting started must name validate --strict"
+    );
+    assert!(
         readme.contains("## Library"),
         "README must show a library embedder path"
     );
