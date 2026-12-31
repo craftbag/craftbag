@@ -388,6 +388,10 @@ pub struct ValidationReport {
     pub errors: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip: Option<SkillSkip>,
+    /// Non-failing host notes. Empty on an ordinary success, and omitted from JSON then.
+    /// A lowercase `skill.md` and an underscore frontmatter alias are notes, not errors.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 impl ValidationReport {
@@ -468,6 +472,7 @@ pub fn validate_path_with_options(path: &Path, strict: bool) -> ValidationReport
                 winner_path: None,
                 host_token: None,
             }),
+            notes: Vec::new(),
         };
     }
     // Quoted and MCP validate have no shell. `~/mine` and `~\mine`
@@ -500,6 +505,7 @@ pub fn validate_path_with_options(path: &Path, strict: bool) -> ValidationReport
                     winner_path: None,
                     host_token: None,
                 }),
+                notes: Vec::new(),
             };
         }
     };
@@ -527,6 +533,7 @@ pub fn validate_path_with_options(path: &Path, strict: bool) -> ValidationReport
                     winner_path: None,
                     host_token: None,
                 }),
+                notes: Vec::new(),
             };
         }
     }
@@ -547,6 +554,7 @@ pub fn validate_path_with_options(path: &Path, strict: bool) -> ValidationReport
                     winner_path: None,
                     host_token: None,
                 }),
+                notes: Vec::new(),
             };
         }
     };
@@ -591,16 +599,22 @@ pub fn validate_path_with_options(path: &Path, strict: bool) -> ValidationReport
                             winner_path: None,
                             host_token: None,
                         }),
+                        notes: Vec::new(),
                     };
                 }
             }
             if skill_name_matches_directory(path, &skill.name) {
+                let mut notes = crate::parse::frontmatter_alias_notes(&content);
+                if lowercase_skill_md_only(path) {
+                    notes.push("loaded skill.md; Claude Code looks for SKILL.md".to_owned());
+                }
                 ValidationReport {
                     path: path_buf,
                     ok: true,
                     name: Some(skill.name),
                     errors: Vec::new(),
                     skip: None,
+                    notes,
                 }
             } else {
                 let detail = format!(
@@ -620,6 +634,7 @@ pub fn validate_path_with_options(path: &Path, strict: bool) -> ValidationReport
                         winner_path: None,
                         host_token: None,
                     }),
+                    notes: Vec::new(),
                 }
             }
         }
@@ -639,6 +654,7 @@ pub fn validate_path_with_options(path: &Path, strict: bool) -> ValidationReport
                     winner_path: None,
                     host_token: None,
                 }),
+                notes: Vec::new(),
             }
         }
     }
@@ -928,6 +944,30 @@ fn prepare_validate_tilde(path: &Path) -> PreparedValidate {
     }
 }
 
+/// True when the package file on disk is `skill.md` and not `SKILL.md`.
+///
+/// The lookup joins `SKILL.md` first. On a case-insensitive volume that
+/// opens `skill.md`, so the joined path is not the directory entry.
+fn lowercase_skill_md_only(path: &Path) -> bool {
+    let Some(parent) = path.parent() else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return false;
+    };
+    let mut lower = false;
+    let mut upper = false;
+    for entry in entries.flatten() {
+        if entry.file_name() == "SKILL.md" {
+            upper = true;
+        }
+        if entry.file_name() == "skill.md" {
+            lower = true;
+        }
+    }
+    lower && !upper
+}
+
 fn validate_tilde_refuse(raw: &str, detail: &str) -> ValidationReport {
     let shown = crate::sanitize_error_token(raw);
     let path = PathBuf::from(&shown);
@@ -943,6 +983,7 @@ fn validate_tilde_refuse(raw: &str, detail: &str) -> ValidationReport {
         name: None,
         errors: vec![detail],
         skip: Some(skip),
+        notes: Vec::new(),
     }
 }
 

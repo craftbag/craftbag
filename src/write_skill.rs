@@ -38,11 +38,19 @@ pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result
             body: None,
             user_invocable: None,
             replace: false,
+            triggers: None,
+            license: None,
+            compatibility: None,
+            metadata: None,
+            allowed_tools: None,
+            argument_hint: None,
+            when_to_use: None,
+            disable_model_invocation: None,
         },
     )
 }
 
-/// Markdown body and `user-invocable` for one package.
+/// Markdown body and frontmatter fields for one package.
 ///
 /// On create, `body: None` is still the placeholder (`# {name}` and
 /// `Instructions for the agent.`) and `user_invocable: None` still omits
@@ -50,13 +58,27 @@ pub fn write_skill_package(root: &Path, name: &str, description: &str) -> Result
 /// On replace, a field the caller did not set stays, and `body: None`
 /// keeps the existing body. `false` still returns `skill already exists:`.
 /// An update of one field uses the same quoting and keeps the other keys.
-/// Setting one string key under `metadata` quotes it the same way as a
-/// description and leaves the other metadata keys and the body in place.
+///
+/// `triggers`, `license`, `compatibility`, `metadata`, `allowed_tools`,
+/// `argument_hint`, `when_to_use`, and `disable_model_invocation` use
+/// the same rule as `body`: `None` keeps the previous value on replace
+/// and omits the key on create; `Some` writes it. An empty trigger slice
+/// writes an empty trigger list, which parses as no triggers. It does
+/// not keep the previous list. `Some` metadata replaces every top-level
+/// metadata map. It does not merge leftover keys from the old file.
 pub struct SkillPackageWrite<'a> {
     pub description: &'a str,
     pub body: Option<&'a str>,
     pub user_invocable: Option<bool>,
     pub replace: bool,
+    pub triggers: Option<&'a [&'a str]>,
+    pub license: Option<&'a str>,
+    pub compatibility: Option<&'a str>,
+    pub metadata: Option<&'a [(&'a str, &'a str)]>,
+    pub allowed_tools: Option<&'a str>,
+    pub argument_hint: Option<&'a str>,
+    pub when_to_use: Option<&'a str>,
+    pub disable_model_invocation: Option<bool>,
 }
 
 /// Write `root/name/SKILL.md` with a host body and invocation flag.
@@ -64,7 +86,9 @@ pub struct SkillPackageWrite<'a> {
 /// Quoting, the name check, and the NFKC sibling refusal match
 /// [`write_skill_package`].
 /// On replace, a field the caller did not set stays, and `body: None`
-/// keeps the existing body. That still holds when the opening `---` has
+/// keeps the existing body. Each other optional field uses that same
+/// rule: `None` keeps the previous value on replace and omits the key
+/// on create; `Some` writes it. That still holds when the opening `---` has
 /// a leading indent or a BOM that [`crate::parse_skill`] accepts. A file
 /// with no frontmatter is still refused, and the file is not replaced.
 /// A different NFKC sibling is still `skill already exists:`.
@@ -78,9 +102,7 @@ pub fn write_skill_package_with(
 ) -> Result<PathBuf, String> {
     let (name, package) = prepared_package(root, name)?;
     reject_empty_description(spec.description)?;
-    if let Some(err) = over_long_scalar("description", spec.description) {
-        return Err(err);
-    }
+    reject_package_spec(spec)?;
     if let Some(existing) = existing_skill_file(&package) {
         if !spec.replace {
             return Err(format!("skill already exists: {}", show_path(&existing)));
@@ -106,7 +128,7 @@ pub fn write_skill_package_with(
         }
         io_error(&package, &err)
     })?;
-    let body = render_skill_markdown(&name, spec);
+    let body = render_skill_markdown(&name, spec)?;
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -220,6 +242,23 @@ pub fn set_skill_triggers(root: &Path, name: &str, triggers: &[&str]) -> Result<
     Ok(path)
 }
 
+fn reject_package_spec(spec: &SkillPackageWrite<'_>) -> Result<(), String> {
+    if let Some(err) = over_long_scalar("description", spec.description) {
+        return Err(err);
+    }
+    if let Some(compatibility) = spec.compatibility {
+        if let Some(err) = over_long_scalar("compatibility", compatibility) {
+            return Err(err);
+        }
+    }
+    if let Some(pairs) = spec.metadata {
+        for (key, _) in pairs {
+            metadata_key_ok(key)?;
+        }
+    }
+    Ok(())
+}
+
 fn reject_empty_description(value: &str) -> Result<(), String> {
     if !value.is_empty() {
         return Ok(());
@@ -270,7 +309,7 @@ fn render_triggers_block(items: &[&str], ending: &str) -> String {
     out
 }
 
-fn render_skill_markdown(name: &str, file: &SkillPackageWrite<'_>) -> String {
+fn render_skill_markdown(name: &str, file: &SkillPackageWrite<'_>) -> Result<String, String> {
     let name_yaml = quote_yaml_double(name);
     let description_yaml = if description_needs_quotes(file.description) {
         quote_yaml_double(file.description)
@@ -295,7 +334,106 @@ fn render_skill_markdown(name: &str, file: &SkillPackageWrite<'_>) -> String {
         }
         None => out.push_str(&format!("# {name}\n\nInstructions for the agent.\n")),
     }
-    out
+    edit_document(&out, |doc| apply_optional_package_fields(doc, file))
+}
+
+fn apply_optional_package_fields(
+    doc: &mut FmDoc,
+    spec: &SkillPackageWrite<'_>,
+) -> Result<(), String> {
+    if let Some(triggers) = spec.triggers {
+        let ending = doc.ending.clone();
+        let block = render_triggers_block(triggers, &ending);
+        assign_field(doc, "triggers", ["triggers", "triggers"], |_| block.clone());
+    }
+    if let Some(license) = spec.license {
+        assign_field(doc, "license", ["license", "license"], |key| {
+            render_field_line(key, license)
+        });
+    }
+    if let Some(compatibility) = spec.compatibility {
+        assign_field(
+            doc,
+            "compatibility",
+            ["compatibility", "compatibility"],
+            |key| render_field_line(key, compatibility),
+        );
+    }
+    if let Some(tools) = spec.allowed_tools {
+        assign_field(
+            doc,
+            "allowed-tools",
+            ["allowed-tools", "allowed_tools"],
+            |key| render_field_line(key, tools),
+        );
+    }
+    if let Some(hint) = spec.argument_hint {
+        assign_field(
+            doc,
+            "argument-hint",
+            ["argument-hint", "argument_hint"],
+            |key| render_field_line(key, hint),
+        );
+    }
+    if let Some(when) = spec.when_to_use {
+        assign_field(doc, "when-to-use", ["when-to-use", "when_to_use"], |key| {
+            render_field_line(key, when)
+        });
+    }
+    if let Some(flag) = spec.disable_model_invocation {
+        assign_field(
+            doc,
+            "disable-model-invocation",
+            ["disable-model-invocation", "disable_model_invocation"],
+            |key| render_bool_line(key, flag),
+        );
+    }
+    if let Some(pairs) = spec.metadata {
+        replace_metadata_map(doc, pairs)?;
+    }
+    Ok(())
+}
+
+fn replace_metadata_map(doc: &mut FmDoc, pairs: &[(&str, &str)]) -> Result<(), String> {
+    let ending = doc.ending.clone();
+    let raw = render_metadata_map(pairs, &ending);
+    let mut kept = Vec::new();
+    let mut inserted = false;
+    for chunk in doc.entries.drain(..) {
+        if chunk.key.as_deref() == Some("metadata") {
+            if !inserted {
+                kept.push(FmChunk {
+                    key: Some("metadata".to_owned()),
+                    raw: raw.clone(),
+                });
+                inserted = true;
+            }
+        } else {
+            kept.push(chunk);
+        }
+    }
+    if !inserted {
+        kept.push(FmChunk {
+            key: Some("metadata".to_owned()),
+            raw,
+        });
+    }
+    doc.entries = kept;
+    Ok(())
+}
+
+fn render_metadata_map(pairs: &[(&str, &str)], ending: &str) -> String {
+    if pairs.is_empty() {
+        return format!("metadata: {{}}{ending}");
+    }
+    let mut raw = String::from("metadata:");
+    raw.push_str(ending);
+    for (key, value) in pairs {
+        raw.push_str("  ");
+        raw.push_str(&render_metadata_field_line(key, value));
+        raw.push_str(ending);
+    }
+    raw
 }
 
 fn description_needs_quotes(value: &str) -> bool {
@@ -652,14 +790,15 @@ pub fn rewrite_triggers(content: &str, triggers: &[&str]) -> Result<String, Stri
 /// In-memory form of [`write_skill_package_with`] with `replace: true`.
 ///
 /// `body: None` keeps the body. `user_invocable: None` leaves that key
-/// unset. A missing close is `missing YAML frontmatter` and does not
-/// invent a document.
+/// unset. The other optional fields use that same rule. A missing close
+/// is `missing YAML frontmatter` and does not invent a document.
 pub fn rewrite_package_replace(
     content: &str,
     name: &str,
     spec: &SkillPackageWrite<'_>,
 ) -> Result<String, String> {
     reject_empty_description(spec.description)?;
+    reject_package_spec(spec)?;
     edit_document(content, |doc| {
         let quoted_name = quote_yaml_double(name);
         assign_field(doc, "name", ["name", "name"], |_| {
@@ -680,7 +819,7 @@ pub fn rewrite_package_replace(
         if let Some(body) = spec.body {
             assign_body(doc, body);
         }
-        Ok(())
+        apply_optional_package_fields(doc, spec)
     })
 }
 
@@ -1502,6 +1641,14 @@ mod tests {
                 body: None,
                 user_invocable: None,
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect_err("long description");
@@ -1517,6 +1664,14 @@ mod tests {
                 body: None,
                 user_invocable: None,
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("1024");
@@ -1633,6 +1788,14 @@ mod tests {
                 body: Some("run the command"),
                 user_invocable: Some(false),
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("write");
@@ -1827,6 +1990,14 @@ mod tests {
                 body: Some("one"),
                 user_invocable: Some(true),
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("create");
@@ -1838,6 +2009,14 @@ mod tests {
                 body: Some("two"),
                 user_invocable: None,
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect_err("second create");
@@ -1858,6 +2037,14 @@ mod tests {
                 body: Some("two"),
                 user_invocable: Some(false),
                 replace: true,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("replace");
@@ -1878,6 +2065,14 @@ mod tests {
                 body: Some("new body"),
                 user_invocable: None,
                 replace: true,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect_err("empty sibling");
@@ -1909,6 +2104,14 @@ mod tests {
                 body: None,
                 user_invocable: None,
                 replace: true,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("replace");
@@ -1935,6 +2138,14 @@ mod tests {
                 body: Some("Fresh body."),
                 user_invocable: Some(true),
                 replace: true,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("replace set fields");
@@ -1970,6 +2181,14 @@ mod tests {
                 body: None,
                 user_invocable: None,
                 replace: true,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("replace");
@@ -1999,6 +2218,14 @@ mod tests {
                 body: Some("Fresh body."),
                 user_invocable: Some(true),
                 replace: true,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("replace set fields");
@@ -2096,6 +2323,14 @@ mod tests {
                     body: None,
                     user_invocable: None,
                     replace: true,
+                    triggers: None,
+                    license: None,
+                    compatibility: None,
+                    metadata: None,
+                    allowed_tools: None,
+                    argument_hint: None,
+                    when_to_use: None,
+                    disable_model_invocation: None,
                 },
             )
             .expect_err("missing frontmatter");
@@ -2117,6 +2352,14 @@ mod tests {
                 body: Some("Keep this body.\n"),
                 user_invocable: Some(false),
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("create");
@@ -2196,6 +2439,14 @@ mod tests {
                 body: Some("Keep this body.\n"),
                 user_invocable: Some(false),
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("create");
@@ -2222,6 +2473,14 @@ mod tests {
                 body: Some("Keep this body.\n"),
                 user_invocable: Some(false),
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("create");
@@ -2336,6 +2595,14 @@ mod tests {
                 body: Some("Keep this body.\n"),
                 user_invocable: Some(false),
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("create");
@@ -2444,6 +2711,14 @@ mod tests {
                 body: Some("new body"),
                 user_invocable: None,
                 replace: true,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect_err("file escape");
@@ -2527,6 +2802,14 @@ Keep this body.
                 body: None,
                 user_invocable: None,
                 replace: false,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect_err("create");
@@ -2650,6 +2933,14 @@ body
                 body: None,
                 user_invocable: None,
                 replace: true,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect("replace");
@@ -2667,10 +2958,160 @@ body
                 body: None,
                 user_invocable: None,
                 replace: true,
+                triggers: None,
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
             },
         )
         .expect_err("missing close");
         assert_eq!(err, "missing YAML frontmatter");
+    }
+
+    fn sample_package<'a>(
+        description: &'a str,
+        body: Option<&'a str>,
+        replace: bool,
+        triggers: Option<&'a [&'a str]>,
+        metadata: Option<&'a [(&'a str, &'a str)]>,
+    ) -> SkillPackageWrite<'a> {
+        SkillPackageWrite {
+            description,
+            body,
+            user_invocable: None,
+            replace,
+            triggers,
+            license: Some("Apache-2.0"),
+            compatibility: Some("rustc 1.85"),
+            metadata,
+            allowed_tools: Some("Read"),
+            argument_hint: Some("[file]"),
+            when_to_use: Some("audits"),
+            disable_model_invocation: Some(true),
+        }
+    }
+
+    #[test]
+    fn replace_sets_optional_fields_when_the_caller_passes_them() {
+        let root = tempfile::tempdir().expect("root");
+        let pkg = root.path().join("demo");
+        std::fs::create_dir_all(&pkg).expect("mkdir");
+        std::fs::write(
+            pkg.join("SKILL.md"),
+            "---\nname: demo\ndescription: first\ntriggers:\n  - git\nlicense: MIT\n---\n\nOld body.\n",
+        )
+        .expect("seed");
+        let triggers = ["review"];
+        let metadata = [("origin", "community")];
+        let written = write_skill_package_with(
+            root.path(),
+            "demo",
+            &sample_package(
+                "second",
+                Some("New body."),
+                true,
+                Some(&triggers),
+                Some(&metadata),
+            ),
+        )
+        .expect("replace");
+        let skill = parse_skill(&std::fs::read_to_string(&written).expect("read")).expect("parse");
+        assert_eq!(skill.description, "second");
+        assert_eq!(skill.triggers, vec!["review".to_owned()]);
+        assert_eq!(skill.license.as_deref(), Some("Apache-2.0"));
+        assert_eq!(skill.compatibility.as_deref(), Some("rustc 1.85"));
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert_eq!(skill.allowed_tools.as_deref(), Some("Read"));
+        assert_eq!(skill.argument_hint.as_deref(), Some("[file]"));
+        assert_eq!(skill.when_to_use.as_deref(), Some("audits"));
+        assert!(skill.disable_model_invocation);
+        assert!(skill.user_invocable);
+        assert_eq!(skill.content.trim(), "New body.");
+        assert_eq!(skill.source, crate::SkillSource::Community);
+    }
+
+    #[test]
+    fn create_writes_optional_fields_when_the_caller_passes_them() {
+        let root = tempfile::tempdir().expect("root");
+        let triggers = ["review"];
+        let metadata = [("origin", "community")];
+        let written = write_skill_package_with(
+            root.path(),
+            "demo",
+            &sample_package(
+                "second",
+                Some("New body."),
+                false,
+                Some(&triggers),
+                Some(&metadata),
+            ),
+        )
+        .expect("create");
+        let text = std::fs::read_to_string(&written).expect("read");
+        let skill = parse_skill(&text).expect("parse");
+        assert_eq!(skill.triggers, vec!["review".to_owned()]);
+        assert_eq!(skill.license.as_deref(), Some("Apache-2.0"));
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert!(skill.disable_model_invocation);
+        assert_eq!(skill.content.trim(), "New body.");
+        let omitted = write_skill_package(root.path(), "plain", "first").expect("plain");
+        let plain = parse_skill(&std::fs::read_to_string(&omitted).expect("read")).expect("parse");
+        assert!(plain.triggers.is_empty());
+        assert!(plain.license.is_none());
+        assert!(plain.metadata.is_empty());
+        assert!(!plain.disable_model_invocation);
+        let cleared = ["gone"];
+        let _ = write_skill_package_with(
+            root.path(),
+            "cleared",
+            &SkillPackageWrite {
+                description: "first",
+                body: Some("body"),
+                user_invocable: None,
+                replace: false,
+                triggers: Some(&cleared),
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
+            },
+        )
+        .expect("seed triggers");
+        let empty: &[&str] = &[];
+        let updated = write_skill_package_with(
+            root.path(),
+            "cleared",
+            &SkillPackageWrite {
+                description: "first",
+                body: None,
+                user_invocable: None,
+                replace: true,
+                triggers: Some(empty),
+                license: None,
+                compatibility: None,
+                metadata: None,
+                allowed_tools: None,
+                argument_hint: None,
+                when_to_use: None,
+                disable_model_invocation: None,
+            },
+        )
+        .expect("clear");
+        let skill = parse_skill(&std::fs::read_to_string(&updated).expect("read")).expect("parse");
+        assert!(skill.triggers.is_empty(), "{skill:?}");
     }
 
     #[test]

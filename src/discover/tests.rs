@@ -5868,6 +5868,57 @@ fn validate_path_ignores_unknown_frontmatter_key() {
         report.errors
     );
     assert_eq!(report.name.as_deref(), Some("demo"));
+    assert!(report.notes.is_empty(), "notes={:?}", report.notes);
+}
+
+#[test]
+fn validate_notes_a_lowercase_skill_md_and_an_underscore_key() {
+    let root = tempfile::tempdir().expect("tmp");
+    let pkg = root.path().join("demo");
+    fs::create_dir_all(&pkg).expect("mkdir");
+    fs::write(
+        pkg.join("skill.md"),
+        "---\nname: demo\ndescription: d\nallowed_tools: Read\nargument_hint: file\nwhen_to_use: audits\nuser_invocable: true\ndisable_model_invocation: false\n---\nbody\n",
+    )
+    .expect("write");
+    let report = validate_path(&pkg);
+    assert!(report.ok, "errors={:?}", report.errors);
+    assert!(report.errors.is_empty());
+    let joined = report.notes.join("\n");
+    assert!(
+        joined.contains("loaded skill.md; Claude Code looks for SKILL.md"),
+        "{joined}"
+    );
+    for (snake, hyphen) in [
+        ("allowed_tools", "allowed-tools"),
+        ("argument_hint", "argument-hint"),
+        ("when_to_use", "when-to-use"),
+        ("user_invocable", "user-invocable"),
+        ("disable_model_invocation", "disable-model-invocation"),
+    ] {
+        assert!(
+            joined.contains(&format!(
+                "key {snake} is accepted here; Claude Code reads {hyphen}"
+            )),
+            "{joined}"
+        );
+    }
+    let strict = validate_path_with_options(&pkg, true);
+    assert!(strict.ok, "strict errors={:?}", strict.errors);
+    let plain = root.path().join("plain");
+    fs::create_dir_all(&plain).expect("mkdir");
+    fs::write(
+        plain.join("SKILL.md"),
+        "---\nname: plain\ndescription: d\nallowed-tools: Read\nuser-invocable: true\n---\nbody\n",
+    )
+    .expect("hyphen");
+    let hyphen = validate_path(&plain);
+    assert!(hyphen.ok, "{:?}", hyphen.errors);
+    assert!(
+        hyphen.notes.is_empty(),
+        "hyphen keys and SKILL.md need no note: {:?}",
+        hyphen.notes
+    );
 }
 
 #[test]
@@ -11476,4 +11527,44 @@ fn discover_metadata_origin_community_is_a_source_token() {
         "empty community triggers stay always-active"
     );
     assert_eq!(active[0].source.as_str(), "community");
+}
+
+#[test]
+fn discover_metadata_origin_community_folds_ascii_case() {
+    let cwd = tempfile::tempdir().expect("cwd");
+    let extra = tempfile::tempdir().expect("extra");
+    for (dir, body) in [
+        (
+            "title",
+            "---\nname: title\ndescription: d\nmetadata:\n  origin: Community\n---\nbody\n",
+        ),
+        (
+            "quoted",
+            "---\nname: quoted\ndescription: d\nmetadata:\n  origin: \"COMMUNITY\"\n---\nbody\n",
+        ),
+        (
+            "local",
+            "---\nname: local\ndescription: d\nmetadata:\n  origin: local\n---\nbody\n",
+        ),
+    ] {
+        let pkg = extra.path().join(dir);
+        fs::create_dir_all(&pkg).expect("mkdir");
+        fs::write(pkg.join("SKILL.md"), body).expect("write");
+    }
+    let report = empty_home_discover(
+        cwd.path(),
+        &DiscoveryOptions {
+            paths: vec![extra.path().display().to_string()],
+            implicit_roots: false,
+            ..DiscoveryOptions::default()
+        },
+    );
+    assert!(report.skips.is_empty(), "skips={:?}", report.skips);
+    let title = find_skill_by_name(&report.skills, "title").expect("title");
+    let quoted = find_skill_by_name(&report.skills, "quoted").expect("quoted");
+    let local = find_skill_by_name(&report.skills, "local").expect("local");
+    assert_eq!(title.source, SkillSource::Community);
+    assert_eq!(quoted.source, SkillSource::Community);
+    assert_eq!(local.source, SkillSource::ExtraPath);
+    assert!(!title.source.empty_triggers_not_always_active());
 }

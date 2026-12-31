@@ -460,7 +460,7 @@ pub(super) fn finish_load_parsed_skill(
     if skill
         .metadata
         .get("origin")
-        .is_some_and(|origin| origin == "community")
+        .is_some_and(|origin| SkillSource::metadata_origin_is_community(origin))
     {
         skill.source = SkillSource::Community;
     }

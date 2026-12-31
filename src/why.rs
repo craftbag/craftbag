@@ -6,7 +6,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::activate::{ProgressiveBudgets, filter_skills, progressive_budgets, trigger_matches};
+use crate::activate::{
+    ProgressiveBudgets, description_context_word_score, filter_skills, progressive_budgets,
+    trigger_matches,
+};
 use crate::miss::{SkillMiss, unknown_or_skipped_skill_named};
 use crate::skill::Skill;
 use crate::skip::{DiscoveryReport, SkillSkip};
@@ -245,6 +248,9 @@ pub fn format_why_text(report: &WhyReport) -> String {
 /// `metadata` (same keys as list JSON / list XML).
 /// Does not take [`crate::DiscoveryOptions`], so disabled-by-name and
 /// vendor denylist are not activation reasons.
+/// An always-active row says when the description shares no words with
+/// the context. `user_invocable: false` hides the slash command and does
+/// not stop auto-inject.
 pub fn why(
     report: &DiscoveryReport,
     query: Option<&str>,
@@ -335,18 +341,20 @@ fn decide_one(
     _body_budget: usize,
 ) -> ActivationDecision {
     if skill.disable_model_invocation {
-        return ActivationDecision {
-            name: skill.name.clone(),
-            reason: ActivationReason::DisableModelInvocation,
-            detail: "disable_model_invocation is set".to_owned(),
-        };
+        return finish(
+            skill,
+            context_lower,
+            ActivationReason::DisableModelInvocation,
+            "disable_model_invocation is set",
+        );
     }
     if skill.triggers.is_empty() && skill.source.empty_triggers_not_always_active() {
-        return ActivationDecision {
-            name: skill.name.clone(),
-            reason: ActivationReason::VendorEmptyTriggers,
-            detail: "vendor source with empty triggers is not always-active".to_owned(),
-        };
+        return finish(
+            skill,
+            context_lower,
+            ActivationReason::VendorEmptyTriggers,
+            "vendor source with empty triggers is not always-active",
+        );
     }
     if !skill.triggers.is_empty() {
         let hit = skill
@@ -354,24 +362,53 @@ fn decide_one(
             .iter()
             .any(|t| trigger_matches(context_lower, t));
         if !hit {
-            return ActivationDecision {
-                name: skill.name.clone(),
-                reason: ActivationReason::NoTriggerMatch,
-                detail: "no trigger matched the context".to_owned(),
-            };
+            return finish(
+                skill,
+                context_lower,
+                ActivationReason::NoTriggerMatch,
+                "no trigger matched the context",
+            );
         }
     }
     if injected.iter().any(|s| s.name == skill.name) {
-        return ActivationDecision {
-            name: skill.name.clone(),
-            reason: ActivationReason::Injected,
-            detail: "selected for auto-inject".to_owned(),
-        };
+        return finish(
+            skill,
+            context_lower,
+            ActivationReason::Injected,
+            "selected for auto-inject",
+        );
+    }
+    finish(
+        skill,
+        context_lower,
+        ActivationReason::BudgetOmitted,
+        "matched but omitted by the body token budget",
+    )
+}
+
+fn finish(
+    skill: &Skill,
+    context_lower: &str,
+    reason: ActivationReason,
+    detail: &str,
+) -> ActivationDecision {
+    let mut detail = detail.to_owned();
+    if reason == ActivationReason::Injected
+        && skill.triggers.is_empty()
+        && !context_lower.is_empty()
+        && description_context_word_score(skill, context_lower) == 0
+    {
+        detail.push_str("; description shares no words with the context");
+    }
+    if !skill.user_invocable {
+        detail.push_str(
+            "; user_invocable is false; that hides the slash command and does not stop auto-inject",
+        );
     }
     ActivationDecision {
         name: skill.name.clone(),
-        reason: ActivationReason::BudgetOmitted,
-        detail: "matched but omitted by the body token budget".to_owned(),
+        reason,
+        detail,
     }
 }
 
@@ -776,6 +813,56 @@ mod tests {
         assert_eq!(why.activation.len(), 1);
         assert_eq!(why.activation[0].reason, ActivationReason::Injected);
         assert_eq!(why.activation[0].name, "model-only");
+        assert!(
+            why.activation[0]
+                .detail
+                .contains("hides the slash command and does not stop auto-inject"),
+            "{}",
+            why.activation[0].detail
+        );
+    }
+
+    #[test]
+    fn why_always_active_says_when_the_description_shares_no_words() {
+        let skill = Skill::new("format-sql", "Formats SQL queries", "body");
+        let report = DiscoveryReport {
+            skills: vec![skill],
+            skips: vec![],
+        };
+        let quiet = why(&report, None, Some("format this SQL"), None);
+        assert_eq!(quiet.activation[0].reason, ActivationReason::Injected);
+        assert!(
+            quiet.activation[0]
+                .detail
+                .contains("description shares no words with the context"),
+            "{}",
+            quiet.activation[0].detail
+        );
+        assert!(
+            !quiet.activation[0]
+                .detail
+                .contains("hides the slash command"),
+            "{}",
+            quiet.activation[0].detail
+        );
+        let loud = Skill::new(
+            "format-sql",
+            "Use when the user asks to format a query",
+            "body",
+        );
+        let report = DiscoveryReport {
+            skills: vec![loud],
+            skips: vec![],
+        };
+        let hit = why(&report, None, Some("format this SQL"), None);
+        assert_eq!(hit.activation[0].reason, ActivationReason::Injected);
+        assert!(
+            !hit.activation[0]
+                .detail
+                .contains("description shares no words with the context"),
+            "{}",
+            hit.activation[0].detail
+        );
     }
 
     #[test]

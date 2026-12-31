@@ -221,6 +221,19 @@ pub fn skill_relevance_score(skill: &Skill, context_lower: &str) -> i32 {
     if name_words != name_l && trigger_matches(context_lower, &name_words) {
         score = score.saturating_add(40);
     }
+    score.saturating_add(description_context_word_score(skill, context_lower))
+}
+
+/// Words of length at least 4 in `description` and `when_to_use`.
+///
+/// The name and the trigger list are not counted. `why` uses a zero
+/// score to say the description shares no words with the context.
+/// [`skill_relevance_score`] uses the same count, capped, so the two
+/// cannot drift.
+pub(crate) fn description_context_word_score(skill: &Skill, context_lower: &str) -> i32 {
+    if context_lower.is_empty() {
+        return 0;
+    }
     let mut text_score: i32 = 0;
     'texts: for text in [
         skill.description.as_str(),
@@ -240,7 +253,7 @@ pub fn skill_relevance_score(skill: &Skill, context_lower: &str) -> i32 {
             }
         }
     }
-    score.saturating_add(text_score)
+    text_score
 }
 
 /// Rank skills for catalog display: high relevance first, then name.
