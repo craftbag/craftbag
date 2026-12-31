@@ -356,15 +356,10 @@ fn existing_skill_file(package: &Path) -> Option<PathBuf> {
 fn skill_symlink_refused(root: &Path, path: &Path) -> Option<String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(err)
-            if matches!(
-                err.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return None;
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Some(io_error(path, &err));
         }
-        Err(err) => return Some(io_error(path, &err)),
+        Err(_) => return None,
     };
     if !meta.file_type().is_symlink() {
         return None;
@@ -1046,15 +1041,10 @@ fn existing_nfkc_sibling(root: &Path, name: &str) -> Result<Option<PathBuf>, Str
 fn package_symlink_escapes(root: &Path, package: &Path) -> Option<String> {
     let meta = match std::fs::symlink_metadata(package) {
         Ok(meta) => meta,
-        Err(err)
-            if matches!(
-                err.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
-        {
-            return None;
+        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+            return Some(io_error(package, &err));
         }
-        Err(err) => return Some(io_error(package, &err)),
+        Err(_) => return None,
     };
     if !meta.file_type().is_symlink() {
         return None;
@@ -1101,6 +1091,8 @@ fn show_token(raw: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::write_file_bytes;
     use super::{
         SkillPackageWrite, commit_new_file, set_skill_frontmatter_field, set_skill_metadata_field,
         set_skill_triggers, write_skill_package, write_skill_package_with,
