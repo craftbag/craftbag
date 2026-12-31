@@ -671,6 +671,73 @@ pub(crate) fn yaml_plain_scalar_needs_quotes(raw: &str) -> bool {
     unquoted_yaml_bool_word(raw) || unquoted_yaml_null(raw)
 }
 
+/// What an empty string means for one frontmatter slot.
+///
+/// Description cannot be stored empty, quoted or not. Metadata and a
+/// trigger item can, and the writer must emit `""` or the parser
+/// rejects the bare colon.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScalarSlot {
+    Description,
+    MetadataValue,
+    TriggerItem,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EmptyScalar {
+    /// Bare detail. Setters return this `String`. No `invalid YAML:` prefix.
+    Reject(&'static str),
+    /// Writer emits `""`. Parser stores an empty string from a quoted token.
+    Quote,
+}
+
+pub(crate) fn empty_scalar(slot: ScalarSlot) -> EmptyScalar {
+    match slot {
+        ScalarSlot::Description => EmptyScalar::Reject("description value is empty"),
+        ScalarSlot::MetadataValue | ScalarSlot::TriggerItem => EmptyScalar::Quote,
+    }
+}
+
+fn empty_description_error() -> ParseError {
+    match empty_scalar(ScalarSlot::Description) {
+        EmptyScalar::Reject(detail) => ParseError::InvalidYaml(detail.to_owned()),
+        EmptyScalar::Quote => ParseError::InvalidYaml("description value is empty".to_owned()),
+    }
+}
+
+/// How repeated top-level keys combine.
+///
+/// `MergeMap` is the only fold both the parser arm and the writer loop
+/// consult. `LastWins` names scalars the writer already rewrites in full.
+/// Scalar last-wins in `parse_frontmatter` stays a direct assignment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyFold {
+    LastWins,
+    MergeMap,
+}
+
+pub(crate) fn key_fold(key: &str) -> Option<KeyFold> {
+    match key {
+        "metadata" => Some(KeyFold::MergeMap),
+        "name"
+        | "description"
+        | "license"
+        | "compatibility"
+        | "allowed-tools"
+        | "allowed_tools"
+        | "argument-hint"
+        | "argument_hint"
+        | "when-to-use"
+        | "when_to_use"
+        | "triggers"
+        | "user-invocable"
+        | "user_invocable"
+        | "disable-model-invocation"
+        | "disable_model_invocation" => Some(KeyFold::LastWins),
+        _ => None,
+    }
+}
+
 fn needs_quotes_error(field: &str, raw: &str) -> ParseError {
     ParseError::NeedsQuotes {
         field: field.to_owned(),
@@ -927,6 +994,12 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                         )));
                     }
                     if raw_v.trim().is_empty() {
+                        match empty_scalar(ScalarSlot::MetadataValue) {
+                            EmptyScalar::Quote => {}
+                            EmptyScalar::Reject(detail) => {
+                                return Err(ParseError::InvalidYaml(detail.to_owned()));
+                            }
+                        }
                         if let Some(block) = take_next_line_block_scalar(&k, &mut lines, indent)? {
                             if !k.is_empty() {
                                 metadata.insert(k, block);
@@ -940,6 +1013,14 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                     }
                     reject_metadata_bool_word(raw_v)?;
                     if let Some(stored) = metadata_scalar_or_skip(raw_v) {
+                        if stored.is_empty() {
+                            match empty_scalar(ScalarSlot::MetadataValue) {
+                                EmptyScalar::Quote => {}
+                                EmptyScalar::Reject(detail) => {
+                                    return Err(ParseError::InvalidYaml(detail.to_owned()));
+                                }
+                            }
+                        }
                         if !k.is_empty() {
                             metadata.insert(k, stored);
                         }
@@ -958,7 +1039,7 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
 
         if trimmed.starts_with("- ") && in_triggers {
             let item = trimmed.strip_prefix("- ").unwrap_or(trimmed);
-            push_wrapped_trigger_item(&mut triggers, item, &mut lines);
+            push_wrapped_trigger_item(&mut triggers, item, &mut lines, yaml_indent_width(line))?;
             continue;
         }
         if trimmed.starts_with("- ") && in_ignore_sequence {
@@ -1058,9 +1139,7 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                     } else if value.is_empty() {
                         if quoted_yaml_scalar(raw_value) {
                             if !peek_starts_yaml_list(&mut lines) {
-                                return Err(ParseError::InvalidYaml(
-                                    "description value is empty".to_owned(),
-                                ));
+                                return Err(empty_description_error());
                             }
                         } else {
                             match read_empty_scalar_follow("description", &mut lines)? {
@@ -1073,9 +1152,7 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                                 }
                                 EmptyScalarFollow::List => {}
                                 EmptyScalarFollow::Absent | EmptyScalarFollow::Mapping(_) => {
-                                    return Err(ParseError::InvalidYaml(
-                                        "description value is empty".to_owned(),
-                                    ));
+                                    return Err(empty_description_error());
                                 }
                             }
                         }
@@ -1089,7 +1166,12 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                     // A quoted "" is one finished trigger. It does not open a block list.
                     if quoted_yaml_scalar(raw_value) {
                         reject_nested_key_after_value("triggers", "a string", &mut lines)?;
-                        triggers.push(value);
+                        match empty_scalar(ScalarSlot::TriggerItem) {
+                            EmptyScalar::Quote => triggers.push(value),
+                            EmptyScalar::Reject(detail) => {
+                                return Err(ParseError::InvalidYaml(detail.to_owned()));
+                            }
+                        }
                     } else if value.is_empty() {
                         in_triggers = true;
                     } else if !unquoted_yaml_null(raw_value) {
@@ -1119,7 +1201,9 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                         allowed_tools = Some(stored);
                     }
                 }
-                "metadata" if !line_is_yaml_indented(line) => {
+                "metadata"
+                    if !line_is_yaml_indented(line) && key_fold(key) == Some(KeyFold::MergeMap) =>
+                {
                     if value.is_empty() {
                         in_metadata = true;
                     } else {
@@ -1690,6 +1774,14 @@ fn push_inline_metadata(
         }
         reject_metadata_bool_word(raw_v)?;
         if let Some(stored) = metadata_scalar_or_skip(raw_v) {
+            if stored.is_empty() {
+                match empty_scalar(ScalarSlot::MetadataValue) {
+                    EmptyScalar::Quote => {}
+                    EmptyScalar::Reject(detail) => {
+                        return Err(ParseError::InvalidYaml(detail.to_owned()));
+                    }
+                }
+            }
             if !k.is_empty() {
                 metadata.insert(k, stored);
             }
@@ -1709,27 +1801,45 @@ fn push_trigger_block_lines(triggers: &mut Vec<String>, block: &str) {
     }
 }
 
-/// A quoted list item is finished. A plain item folds the following
-/// indented lines into one phrase. Triggers are not paragraphs, so a
-/// blank line inside the item still joins with a space.
-/// A quoted empty scalar is kept, and a comment item or other blank
-/// plain item is not.
+/// A quoted list item is finished. A block header is one trigger whose
+/// body `take_yaml_block_scalar` reads. `list_indent` is the column of
+/// the `-`, so the next list item is not part of this body.
+/// A plain item folds the following indented lines into one phrase.
+/// Triggers are not paragraphs, so a blank line inside the item still
+/// joins with a space. A quoted empty scalar is kept, and a comment
+/// item or other blank plain item is not.
 fn push_wrapped_trigger_item<'a, I>(
     triggers: &mut Vec<String>,
     item: &str,
     lines: &mut std::iter::Peekable<I>,
-) where
+    list_indent: usize,
+) -> Result<(), ParseError>
+where
     I: Iterator<Item = &'a str> + Clone,
 {
     let raw_item = strip_yaml_inline_comment(item);
     let mut text = unquote_yaml_scalar(raw_item);
-    // A quoted "" is one trigger. A comment item is not.
-    if quoted_yaml_scalar(raw_item) || yaml_block_scalar_style(raw_item.trim()).is_some() {
-        triggers.push(text);
-        return;
+    if quoted_yaml_scalar(raw_item) {
+        match empty_scalar(ScalarSlot::TriggerItem) {
+            EmptyScalar::Quote => triggers.push(text),
+            EmptyScalar::Reject(detail) => {
+                return Err(ParseError::InvalidYaml(detail.to_owned()));
+            }
+        }
+        return Ok(());
+    }
+    if let Some(style) = yaml_block_scalar_style(raw_item.trim()) {
+        let block = take_yaml_block_scalar(lines, style, list_indent);
+        if block.is_empty() {
+            return Err(ParseError::InvalidYaml(
+                "triggers block scalar is empty".to_owned(),
+            ));
+        }
+        triggers.push(block);
+        return Ok(());
     }
     if text.is_empty() {
-        return;
+        return Ok(());
     }
     if let Some(folded) = pull_plain_continuations(lines) {
         if !folded.text.is_empty() {
@@ -1738,6 +1848,7 @@ fn push_wrapped_trigger_item<'a, I>(
         }
     }
     triggers.push(text);
+    Ok(())
 }
 
 fn push_inline_triggers(triggers: &mut Vec<String>, raw: &str) -> Result<(), ParseError> {
@@ -2566,6 +2677,87 @@ body
 ";
         let skill = parse_skill(folded).expect("folded triggers");
         assert_eq!(skill.triggers, vec!["pull request code review".to_owned()]);
+    }
+
+    #[test]
+    fn parse_skill_trigger_list_item_block_is_one_trigger() {
+        let colon_body = "\
+---
+name: demo
+description: ship
+triggers:
+  - |
+    name: not-a-key
+license: MIT
+---
+body
+";
+        let skill = parse_skill(colon_body).expect("colon body");
+        assert_eq!(skill.triggers, vec!["name: not-a-key".to_owned()]);
+        assert_eq!(skill.name, "demo");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert!(!skill.triggers.iter().any(|item| item == "|"));
+
+        let plain = "\
+---
+name: demo
+description: ship
+triggers:
+  - |
+    ship it
+  - next
+---
+body
+";
+        let skill = parse_skill(plain).expect("plain body");
+        assert_eq!(
+            skill.triggers,
+            vec!["ship it".to_owned(), "next".to_owned()]
+        );
+
+        let empty = "\
+---
+name: demo
+description: ship
+triggers:
+  - |
+license: MIT
+---
+body
+";
+        let err = parse_skill(empty).expect_err("empty block");
+        assert!(
+            err.to_string().contains("triggers block scalar is empty"),
+            "{err}"
+        );
+
+        let two_lines = "\
+---
+name: demo
+description: ship
+triggers:
+  - |
+    ship it
+    today
+---
+body
+";
+        let skill = parse_skill(two_lines).expect("two line literal");
+        assert_eq!(skill.triggers, vec!["ship it\ntoday".to_owned()]);
+
+        let folded = "\
+---
+name: demo
+description: ship
+triggers:
+  - >
+    ship it
+    today
+---
+body
+";
+        let skill = parse_skill(folded).expect("folded list item");
+        assert_eq!(skill.triggers, vec!["ship it today".to_owned()]);
     }
 
     #[test]

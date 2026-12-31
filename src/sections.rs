@@ -249,6 +249,7 @@ fn append_missing_heading(content: &str, key: &str) -> String {
 fn section_span(content: &str, key: &str) -> Result<SectionSpan, String> {
     let headings = atx_offsets(content);
     let mut used = Vec::new();
+    let body_at = frontmatter_body_offset(content);
     let preamble_end = headings
         .first()
         .map(|heading| heading.start)
@@ -256,8 +257,9 @@ fn section_span(content: &str, key: &str) -> Result<SectionSpan, String> {
     if !content[..preamble_end].trim().is_empty() {
         let slug = unique_key("preamble", &mut used);
         if key == slug {
+            let start = body_at.min(preamble_end);
             return Ok(SectionSpan {
-                start: 0,
+                start,
                 end: preamble_end,
                 heading: false,
             });
@@ -694,6 +696,75 @@ real
         let bullet = add_bullet(body, "Notes", "one").expect("no fence bullet");
         assert!(bullet.contains("## Notes"), "{bullet}");
         assert!(bullet.contains("- one"), "{bullet}");
+    }
+
+    #[test]
+    fn replace_section_on_preamble_keeps_frontmatter() {
+        let input = "\
+---
+name: demo
+description: first
+license: MIT
+---
+
+Lead in.
+
+# Setup
+
+Do the thing.
+";
+        let replaced = replace_section(input, "preamble", "Hello.\n").expect("replace");
+        assert!(replaced.contains("name: demo"), "{replaced}");
+        assert!(replaced.contains("description: first"), "{replaced}");
+        assert!(replaced.contains("license: MIT"), "{replaced}");
+        assert!(!replaced.contains("Lead in."), "{replaced}");
+        let skill = crate::parse_skill(&replaced).expect("parse");
+        assert_eq!(skill.name, "demo");
+        assert_eq!(skill.description, "first");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert!(skill.content.contains("Hello."));
+        assert!(skill.content.contains("Do the thing."));
+        let preamble = split_sections(&replaced)
+            .into_iter()
+            .find(|section| section.key == "preamble")
+            .expect("preamble");
+        assert!(preamble.body.contains("license: MIT"), "{}", preamble.body);
+        assert!(preamble.body.contains("Hello."), "{}", preamble.body);
+
+        let bullet = add_bullet(input, "preamble", "one").expect("bullet");
+        let expected = "\
+---
+name: demo
+description: first
+license: MIT
+---
+
+Lead in.
+- one
+
+
+# Setup
+
+Do the thing.
+";
+        assert_eq!(bullet, expected);
+
+        let no_lead = "\
+---
+name: demo
+description: first
+---
+
+# Setup
+
+Do the thing.
+";
+        let inserted = replace_section(no_lead, "preamble", "Hello.\n").expect("insert");
+        assert!(inserted.contains("name: demo"), "{inserted}");
+        assert!(inserted.contains("# Setup"), "{inserted}");
+        assert!(inserted.contains("Hello."), "{inserted}");
+        let skill = crate::parse_skill(&inserted).expect("no lead parses");
+        assert_eq!(skill.name, "demo");
     }
 
     #[test]

@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ParseError;
 use crate::parse::{
-    frontmatter_parts, normalize_skill_name, rejected_overlong_scalar, skill_names_equal,
-    strip_yaml_inline_comment, unquoted_yaml_flow_collection, validate_skill_name,
-    yaml_block_scalar_style, yaml_plain_scalar_needs_quotes,
+    EmptyScalar, KeyFold, ScalarSlot, empty_scalar, frontmatter_parts, key_fold,
+    normalize_skill_name, rejected_overlong_scalar, skill_names_equal, strip_yaml_inline_comment,
+    unquoted_yaml_flow_collection, validate_skill_name, yaml_block_scalar_style,
+    yaml_plain_scalar_needs_quotes,
 };
 
 /// Write `root/name/SKILL.md`.
@@ -76,6 +77,7 @@ pub fn write_skill_package_with(
     spec: &SkillPackageWrite<'_>,
 ) -> Result<PathBuf, String> {
     let (name, package) = prepared_package(root, name)?;
+    reject_empty_description(spec.description)?;
     if let Some(err) = over_long_scalar("description", spec.description) {
         return Err(err);
     }
@@ -142,6 +144,9 @@ pub fn set_skill_frontmatter_field(
     value: &str,
 ) -> Result<PathBuf, String> {
     frontmatter_assignment(field, value)?;
+    if field == "description" {
+        reject_empty_description(value)?;
+    }
     if let Some(err) = over_long_scalar(field, value) {
         return Err(err);
     }
@@ -215,6 +220,16 @@ pub fn set_skill_triggers(root: &Path, name: &str, triggers: &[&str]) -> Result<
     Ok(path)
 }
 
+fn reject_empty_description(value: &str) -> Result<(), String> {
+    if !value.is_empty() {
+        return Ok(());
+    }
+    match empty_scalar(ScalarSlot::Description) {
+        EmptyScalar::Reject(detail) => Err(detail.to_owned()),
+        EmptyScalar::Quote => Err("description value is empty".to_owned()),
+    }
+}
+
 fn over_long_scalar(field: &str, value: &str) -> Option<String> {
     let max = match field {
         "description" => crate::SKILL_DESCRIPTION_MAX_CHARS,
@@ -232,7 +247,13 @@ fn render_trigger_scalar(value: &str) -> String {
     let flow_break = value
         .chars()
         .any(|ch| matches!(ch, ',' | ':' | '[' | ']' | '{' | '}'));
-    if description_needs_quotes(value) || flow_break || value.trim() != value || value.is_empty() {
+    if value.is_empty() {
+        match empty_scalar(ScalarSlot::TriggerItem) {
+            EmptyScalar::Quote => return quote_yaml_double(value),
+            EmptyScalar::Reject(_) => {}
+        }
+    }
+    if description_needs_quotes(value) || flow_break || value.trim() != value {
         quote_yaml_double(value)
     } else {
         value.to_owned()
@@ -554,6 +575,9 @@ fn assign_field(
     aliases: [&str; 2],
     line_for: impl Fn(&str) -> String,
 ) {
+    if key_fold(field) == Some(KeyFold::MergeMap) {
+        return;
+    }
     let ending = doc.ending.clone();
     let mut replaced = false;
     for chunk in &mut doc.entries {
@@ -598,6 +622,9 @@ pub fn rewrite_frontmatter_field(
     field: &str,
     value: &str,
 ) -> Result<String, String> {
+    if field == "description" {
+        reject_empty_description(value)?;
+    }
     let (aliases, parsed_flag) = frontmatter_assignment(field, value)?;
     edit_document(content, |doc| {
         assign_field(doc, field, aliases, |key| match parsed_flag {
@@ -632,6 +659,7 @@ pub fn rewrite_package_replace(
     name: &str,
     spec: &SkillPackageWrite<'_>,
 ) -> Result<String, String> {
+    reject_empty_description(spec.description)?;
     edit_document(content, |doc| {
         let quoted_name = quote_yaml_double(name);
         assign_field(doc, "name", ["name", "name"], |_| {
@@ -926,18 +954,25 @@ pub fn rewrite_metadata_key(content: &str, key: &str, value: &str) -> Result<Str
 }
 
 fn assign_metadata(doc: &mut FmDoc, key: &str, value: &str) -> Result<(), String> {
+    if key_fold("metadata") != Some(KeyFold::MergeMap) {
+        return Err("metadata must be a map".to_owned());
+    }
     let ending = doc.ending.clone();
+    let mut replaced = false;
     for chunk in &mut doc.entries {
         if chunk.key.as_deref() != Some("metadata") {
             continue;
         }
         chunk.raw = rewrite_metadata_chunk(&chunk.raw, key, value, &ending)?;
+        replaced = true;
+    }
+    if replaced {
         return Ok(());
     }
     let mut raw = String::from("metadata:");
     raw.push_str(&ending);
     raw.push_str("  ");
-    raw.push_str(&render_field_line(key, value));
+    raw.push_str(&render_metadata_field_line(key, value));
     raw.push_str(&ending);
     doc.entries.push(FmChunk {
         key: Some("metadata".to_owned()),
@@ -1048,7 +1083,7 @@ fn rewrite_metadata_block(
             if plain_metadata_key(found) == key {
                 sibling_indent = leading_ws(text).to_owned();
                 out.push_str(&sibling_indent);
-                out.push_str(&render_field_line(key, value));
+                out.push_str(&render_metadata_field_line(key, value));
                 out.push_str(line_ending(full, ending));
                 replaced = true;
                 index = skip_deeper_than(lines, index + 1, indent_width(text));
@@ -1069,13 +1104,29 @@ fn rewrite_metadata_block(
     }
     if !replaced {
         out.push_str(&sibling_indent);
-        out.push_str(&render_field_line(key, value));
+        out.push_str(&render_metadata_field_line(key, value));
         out.push_str(ending);
     }
     Ok(out)
 }
 
+fn render_metadata_field_line(key: &str, value: &str) -> String {
+    if value.is_empty() {
+        match empty_scalar(ScalarSlot::MetadataValue) {
+            EmptyScalar::Quote => return format!("{key}: {}", quote_yaml_double(value)),
+            EmptyScalar::Reject(_) => {}
+        }
+    }
+    render_field_line(key, value)
+}
+
 fn flow_metadata_value(value: &str) -> String {
+    if value.is_empty() {
+        match empty_scalar(ScalarSlot::MetadataValue) {
+            EmptyScalar::Quote => return quote_yaml_double(value),
+            EmptyScalar::Reject(_) => {}
+        }
+    }
     let flow_break = value
         .chars()
         .any(|ch| matches!(ch, ',' | '[' | ']' | '{' | '}' | ':'));
@@ -2436,6 +2487,127 @@ mod tests {
         assert_eq!(skill.license.as_deref(), Some("MIT"));
         assert_eq!(skill.description, "old");
         assert_eq!(skill.content.trim(), "body");
+    }
+
+    #[test]
+    fn empty_scalar_round_trip_matches_parse_skill() {
+        let input = "\
+---
+name: demo
+description: first
+---
+
+Keep this body.
+";
+        let err = rewrite_frontmatter_field(input, "description", "").expect_err("empty");
+        assert_eq!(err, "description value is empty");
+        let license = rewrite_frontmatter_field(input, "license", "").expect("license");
+        assert!(
+            license.contains("license: \n") || license.contains("license: \r\n"),
+            "{license}"
+        );
+        let licensed = parse_skill(&license).expect("license parses");
+        assert_eq!(licensed.license, None);
+
+        let root = tempfile::tempdir().expect("root");
+        let pkg = root.path().join("demo");
+        std::fs::create_dir_all(&pkg).expect("mkdir");
+        let path = pkg.join("SKILL.md");
+        std::fs::write(&path, input).expect("write");
+        let before = std::fs::read(&path).expect("bytes");
+        let disk =
+            set_skill_frontmatter_field(root.path(), "demo", "description", "").expect_err("disk");
+        assert_eq!(disk, "description value is empty");
+        assert_eq!(std::fs::read(&path).expect("unchanged"), before);
+        let created = write_skill_package_with(
+            root.path(),
+            "fresh",
+            &SkillPackageWrite {
+                description: "",
+                body: None,
+                user_invocable: None,
+                replace: false,
+            },
+        )
+        .expect_err("create");
+        assert_eq!(created, "description value is empty");
+        assert!(!root.path().join("fresh").exists());
+
+        let meta = "\
+---
+name: demo
+description: first
+metadata:
+  origin: community
+---
+
+Keep this body.
+";
+        let updated = rewrite_metadata_key(meta, "origin", "").expect("meta");
+        assert!(updated.contains("origin: \"\""), "{updated}");
+        let skill = parse_skill(&updated).expect("quoted empty metadata");
+        assert_eq!(skill.metadata.get("origin").map(String::as_str), Some(""));
+
+        let flow = "\
+---
+name: demo
+description: first
+metadata: {origin: community}
+---
+
+Keep this body.
+";
+        let flowed = rewrite_metadata_key(flow, "origin", "").expect("flow");
+        assert!(flowed.contains("origin: \"\""), "{flowed}");
+        let skill = parse_skill(&flowed).expect("flow empty");
+        assert_eq!(skill.metadata.get("origin").map(String::as_str), Some(""));
+    }
+
+    #[test]
+    fn rewrite_metadata_key_updates_every_top_level_map() {
+        let input = "\
+---
+name: demo
+description: first
+metadata:
+  origin: old
+  version: \"1\"
+metadata:
+  origin: later
+---
+
+Keep this body.
+";
+        let updated = rewrite_metadata_key(input, "origin", "new").expect("maps");
+        assert_eq!(updated.matches("origin: new").count(), 2, "{updated}");
+        assert!(updated.contains("version: \"1\""), "{updated}");
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("new")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+        assert_eq!(skill.description, "first");
+        assert!(skill.content.contains("Keep this body."));
+
+        let mixed = "\
+---
+name: demo
+description: first
+metadata:
+  origin: old
+metadata: {origin: later, version: \"1\"}
+---
+
+Keep this body.
+";
+        let updated = rewrite_metadata_key(mixed, "origin", "new").expect("mixed");
+        let skill = parse_skill(&updated).expect("mixed parse");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("new")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
     }
 
     #[test]
