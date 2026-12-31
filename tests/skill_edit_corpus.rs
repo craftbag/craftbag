@@ -69,6 +69,7 @@ fn every_skill_edit_round_trips_the_corpus() {
     }
     refuse_missing_close();
     refuse_overlong();
+    refuse_empty_description();
 }
 
 fn accepted_fixtures() -> Vec<Fixture> {
@@ -182,6 +183,63 @@ real
             Some("author: Ada"),
         ),
         fixture(
+            "two metadata maps",
+            "",
+            "\
+---
+name: demo
+description: kept
+metadata:
+  origin: later
+  version: \"1\"
+metadata:
+  origin: old
+---
+
+## Notes
+
+real
+",
+            None,
+        ),
+        fixture(
+            "trigger list item block",
+            "",
+            "\
+---
+name: demo
+description: kept
+triggers:
+  - |
+    ship it
+    today
+---
+
+## Notes
+
+real
+",
+            None,
+        ),
+        fixture(
+            "preamble lead-in",
+            "",
+            "\
+---
+name: demo
+description: kept
+license: MIT
+---
+
+Lead in.
+
+## Notes
+
+real
+",
+            None,
+        ),
+        fixture(
             "heading inside a code fence",
             "",
             "\
@@ -280,6 +338,16 @@ fn edit_section(fixture: &Fixture) -> Skill {
         assert!(text.contains("FENCED"), "{text}");
         assert!(!notes.body.contains("REAL"), "{}", notes.body);
         assert!(!notes.body.contains("FENCED"), "{}", notes.body);
+    }
+    if fixture.name == "preamble lead-in" {
+        let preamble = replace_section(&fixture.text, "preamble", "Hello.\n")
+            .unwrap_or_else(|err| panic!("{} preamble: {err}", fixture.name));
+        assert!(preamble.contains("name: demo"), "{preamble}");
+        assert!(preamble.contains("license: MIT"), "{preamble}");
+        assert!(preamble.contains("Hello."), "{preamble}");
+        assert!(!preamble.contains("Lead in."), "{preamble}");
+        let parsed = parse_skill(&preamble).expect("preamble parses");
+        assert_eq!(parsed.name, "demo");
     }
     parse_ok(fixture, &text)
 }
@@ -496,6 +564,42 @@ real
     let parsed = parse_skill(text).expect_err("missing close");
     assert_eq!(parsed, ParseError::MissingFrontmatter);
     assert_editors_leave_bytes(text, &parsed.to_string());
+}
+
+fn refuse_empty_description() {
+    let text = "\
+---
+name: demo
+description: kept
+---
+
+## Notes
+
+real
+";
+    let root = tempfile::tempdir().expect("root");
+    let pkg = root.path().join("demo");
+    fs::create_dir_all(&pkg).expect("mkdir");
+    let path = pkg.join("SKILL.md");
+    fs::write(&path, text).expect("write");
+    let original = fs::read(&path).expect("bytes");
+    let err = set_skill_frontmatter_field(root.path(), "demo", "description", "")
+        .expect_err("empty description");
+    assert_eq!(err, "description value is empty");
+    assert_eq!(fs::read(&path).expect("read"), original);
+    let created = write_skill_package_with(
+        root.path(),
+        "fresh",
+        &SkillPackageWrite {
+            description: "",
+            body: None,
+            user_invocable: None,
+            replace: false,
+        },
+    )
+    .expect_err("create");
+    assert_eq!(created, "description value is empty");
+    assert!(!root.path().join("fresh").exists());
 }
 
 fn refuse_overlong() {
