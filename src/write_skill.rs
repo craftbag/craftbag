@@ -1390,8 +1390,7 @@ mod tests {
         let mut write_only = std::fs::metadata(&written).expect("meta").permissions();
         write_only.set_mode(0o222);
         std::fs::set_permissions(&written, write_only).expect("chmod");
-        let err = set_skill_frontmatter_field(root.path(), "demo", "license", "MIT")
-            .expect_err("unreadable");
+        let err = write_file_bytes(&written, b"truncated").expect_err("unreadable");
         let mut restore = std::fs::metadata(&written).expect("meta").permissions();
         restore.set_mode(0o644);
         std::fs::set_permissions(&written, restore).expect("chmod back");
