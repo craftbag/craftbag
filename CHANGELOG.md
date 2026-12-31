@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0](https://github.com/craftbag/craftbag/compare/v0.7.0...v0.8.0) (2026-12-31)
+
+
+### Features
+
+* **skill:** add a missing heading and keep an indented fence ([#508](https://github.com/craftbag/craftbag/issues/508)) ([80f395e](https://github.com/craftbag/craftbag/commit/80f395e251ace5e794c672f30e0dcfffc2ab5db3))
+
+
+### Bug Fixes
+
+* **discover:** load user-dir aliases that stay under home ([#510](https://github.com/craftbag/craftbag/issues/510)) ([7507c81](https://github.com/craftbag/craftbag/commit/7507c810582ae978f5bd804fe08dfda61c042621))
+* **discover:** omit the Windows verbatim prefix on implicit paths ([#511](https://github.com/craftbag/craftbag/issues/511)) ([3b8b58d](https://github.com/craftbag/craftbag/commit/3b8b58dd86405ba96f4ba9682ad545d5cf11d917))
+* **write:** keep SKILL.md when a replace cannot read it ([#512](https://github.com/craftbag/craftbag/issues/512)) ([29b9663](https://github.com/craftbag/craftbag/commit/29b96634ec8e922b4f0380769b27722b15e55857))
+
 ## [0.7.0](https://github.com/craftbag/craftbag/compare/v0.6.0...v0.7.0) (2026-12-13)
 
 
