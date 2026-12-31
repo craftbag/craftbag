@@ -126,28 +126,19 @@ pub(super) fn expand_user_skills_dir(cwd: &Path, user_dir: Option<&Path>) -> Arg
     {
         return ArgExpand::Empty;
     }
-    let expanded = match user_dir.to_str() {
-        Some(raw) => {
-            let raw = raw.trim();
-            if raw.is_empty() {
-                return ArgExpand::Empty;
-            }
-            match expand_tilde(raw) {
-                TildeExpand::HomeUnset => return ArgExpand::HomeUnset,
-                TildeExpand::LeavesHome => return ArgExpand::LeavesHome,
-                TildeExpand::Ready(path) => path,
-            }
+    match user_dir.to_str() {
+        Some(raw) => expand_extra_path_arg(raw, cwd),
+        None => {
+            let expanded = if user_dir.is_absolute() {
+                user_dir.to_path_buf()
+            } else {
+                cwd.join(user_dir)
+            };
+            // Same NFKC `.` / `..` rewrite as extra-path and ignore, so
+            // `wanted/evil/‥` is the `wanted` user root, not a missing dir.
+            ArgExpand::Ready(nfkc_dot_path_components(&expanded))
         }
-        None => user_dir.to_path_buf(),
-    };
-    let expanded = if expanded.is_absolute() {
-        expanded
-    } else {
-        cwd.join(expanded)
-    };
-    // Same NFKC `.` / `..` rewrite as extra-path and ignore, so
-    // `wanted/evil/‥` is the `wanted` user root, not a missing dir.
-    ArgExpand::Ready(nfkc_dot_path_components(&expanded))
+    }
 }
 
 pub(super) fn expand_extra_path_arg(raw: &str, cwd: &Path) -> ArgExpand {
@@ -315,18 +306,15 @@ pub(super) fn expand_ignore_list(cwd: &Path, paths: &[String]) -> Vec<IgnorePref
             if raw.is_empty() {
                 return None;
             }
-            let expanded = match expand_tilde(raw) {
-                TildeExpand::HomeUnset | TildeExpand::LeavesHome => return None,
-                TildeExpand::Ready(path) => path,
+            // Same tilde / cwd-join / NFKC `.` / `..` rewrite as extra-path
+            // and user_dir, then lexical collapse so `wanted/evil/‥` is the
+            // `wanted` prefix.
+            let joined = match expand_extra_path_arg(raw, cwd) {
+                ArgExpand::Ready(path) => path,
+                ArgExpand::Empty | ArgExpand::HomeUnset | ArgExpand::LeavesHome => {
+                    return None;
+                }
             };
-            let joined = if expanded.is_absolute() {
-                expanded
-            } else {
-                cwd.join(expanded)
-            };
-            // Same NFKC `.` / `..` rewrite as extra-path arguments, then
-            // lexical collapse so `wanted/evil/‥` is the `wanted` prefix.
-            let joined = nfkc_dot_path_components(&joined);
             // Same refuse as extra-path / user_dir: a line-separator
             // component must not become a prefix (`evil\n/..` collapses
             // to cwd and would hide the walk).
