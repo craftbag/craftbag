@@ -356,7 +356,14 @@ fn existing_skill_file(package: &Path) -> Option<PathBuf> {
 fn skill_symlink_refused(root: &Path, path: &Path) -> Option<String> {
     let meta = match std::fs::symlink_metadata(path) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return None;
+        }
         Err(err) => return Some(io_error(path, &err)),
     };
     if !meta.file_type().is_symlink() {
@@ -1039,7 +1046,14 @@ fn existing_nfkc_sibling(root: &Path, name: &str) -> Result<Option<PathBuf>, Str
 fn package_symlink_escapes(root: &Path, package: &Path) -> Option<String> {
     let meta = match std::fs::symlink_metadata(package) {
         Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return None;
+        }
         Err(err) => return Some(io_error(package, &err)),
     };
     if !meta.file_type().is_symlink() {
