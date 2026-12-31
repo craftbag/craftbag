@@ -1,4 +1,4 @@
-use super::path::with_home_unset;
+use super::path::{strip_verbatim_prefix, with_home_unset};
 use super::{
     CURSOR_VENDOR_DENYLIST, DiscoveryOptions, ExtraPathMd, classify_extra_path_md, discover,
     extra_path_is_loose_collection, find_skill_by_name, host_token_collapses_after_whitespace,
@@ -961,7 +961,7 @@ fn first_name_wins_and_records_winner_path() {
         .join("skills")
         .join("foo")
         .join("SKILL.md");
-    let winner = winner.canonicalize().unwrap_or(winner);
+    let winner = strip_verbatim_prefix(winner.canonicalize().unwrap_or(winner));
     let loser = extra.path().join("foo").join("SKILL.md");
     assert_eq!(
         report.skips[0].winner_path.as_deref(),
@@ -11052,6 +11052,79 @@ fn implicit_roots_off_loads_only_extra_path_collection() {
         "default discover must still load HOME .agents: {:?}",
         defaulted.skills
     );
+}
+
+#[test]
+fn strip_verbatim_prefix_peels_drive_and_unc() {
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\C:\Users\x\SKILL.md")),
+            PathBuf::from(r"C:\Users\x\SKILL.md")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\SKILL.md")),
+            PathBuf::from(r"\\server\share\SKILL.md")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"C:\Users\x\SKILL.md")),
+            PathBuf::from(r"C:\Users\x\SKILL.md")
+        );
+    }
+    #[cfg(not(windows))]
+    {
+        let unix = PathBuf::from("/tmp/x/SKILL.md");
+        assert_eq!(strip_verbatim_prefix(unix.clone()), unix);
+    }
+}
+
+#[test]
+fn implicit_agents_skill_path_has_no_windows_verbatim_prefix() {
+    let cwd = tempfile::tempdir().expect("cwd");
+    fs::create_dir_all(cwd.path().join(".git")).expect("git");
+    write_skill(
+        &cwd.path().join(".agents").join("skills").join("walkme"),
+        "walkme",
+        "FROM_CWD",
+    );
+    let extra = tempfile::tempdir().expect("extra");
+    write_skill(&extra.path().join("extra-walk"), "extra-walk", "FROM_EXTRA");
+    let opts = DiscoveryOptions {
+        paths: vec![extra.path().display().to_string()],
+        ..DiscoveryOptions::default()
+    };
+    let report = empty_home_discover(cwd.path(), &opts);
+    let agents = find_skill_by_name(&report.skills, "walkme").expect("walkme");
+    let extra_skill = find_skill_by_name(&report.skills, "extra-walk").expect("extra-walk");
+    let agents_path = agents
+        .source_path
+        .as_ref()
+        .expect("agents path")
+        .to_string_lossy();
+    let extra_path = extra_skill
+        .source_path
+        .as_ref()
+        .expect("extra path")
+        .to_string_lossy();
+    assert!(
+        !agents_path.starts_with(r"\\?\"),
+        "implicit agents JSON must not leak a Windows verbatim prefix: {agents_path}"
+    );
+    assert!(
+        !extra_path.starts_with(r"\\?\"),
+        "extra-path JSON must stay unprefixed: {extra_path}"
+    );
+    let home = tempfile::tempdir().expect("home");
+    let dirs = with_home_override(Some(home.path().to_path_buf()), || {
+        watch_dirs(cwd.path(), &DiscoveryOptions::default())
+    });
+    for dir in &dirs {
+        let shown = dir.to_string_lossy();
+        assert!(
+            !shown.starts_with(r"\\?\"),
+            "watch_dirs must not leak a Windows verbatim prefix: {shown}"
+        );
+    }
 }
 
 #[test]

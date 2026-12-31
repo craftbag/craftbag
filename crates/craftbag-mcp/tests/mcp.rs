@@ -2,6 +2,17 @@ use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 
+fn peel_verbatim(path: &Path) -> PathBuf {
+    let shown = path.to_string_lossy();
+    if let Some(rest) = shown.strip_prefix(r"\\?\") {
+        if let Some(unc) = rest.strip_prefix(r"UNC\") {
+            return PathBuf::from(format!(r"\\{unc}"));
+        }
+        return PathBuf::from(rest.to_string());
+    }
+    path.to_path_buf()
+}
+
 fn bin() -> Command {
     Command::cargo_bin("craftbag-mcp").expect("bin")
 }
@@ -2838,8 +2849,11 @@ fn stdio_skills_list_watch_vendor_grok_lists_project_skills() {
     let off_text = off["result"]["content"][0]["text"]
         .as_str()
         .expect("off text");
+    let want = peel_verbatim(&want);
     assert!(
-        off_text.lines().all(|l| Path::new(l) != want.as_path()),
+        off_text
+            .lines()
+            .all(|line| peel_verbatim(Path::new(line)) != want),
         "watch without vendor grok must not list .grok/skills: {off_text}"
     );
 
@@ -2859,7 +2873,8 @@ fn stdio_skills_list_watch_vendor_grok_lists_project_skills() {
     assert_eq!(on["result"]["isError"], false, "{on}");
     let text = on["result"]["content"][0]["text"].as_str().expect("text");
     assert!(
-        text.lines().any(|l| Path::new(l) == want.as_path()),
+        text.lines()
+            .any(|line| peel_verbatim(Path::new(line)) == want),
         "watch --vendor grok must list .grok/skills: {text}"
     );
     assert!(
