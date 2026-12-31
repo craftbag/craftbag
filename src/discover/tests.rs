@@ -10936,7 +10936,7 @@ fn implicit_home_agents_skill_md_is_opened_once_when_cwd_is_home() {
         "cwd==HOME must not collide HOME .agents with itself: {:?}",
         report.skips
     );
-    let leftover_canon = leftover.canonicalize().expect("leftover");
+    let leftover_canon = strip_verbatim_prefix(leftover.canonicalize().expect("leftover"));
     assert_eq!(
         report
             .skips
@@ -10950,7 +10950,7 @@ fn implicit_home_agents_skill_md_is_opened_once_when_cwd_is_home() {
         report.skips
     );
     let reads = take_read_skill_md_paths();
-    let skill_canon = skill_file.canonicalize().expect("skill");
+    let skill_canon = strip_verbatim_prefix(skill_file.canonicalize().expect("skill"));
     let home_opens = reads
         .iter()
         .filter(|p| *p == &skill_file || *p == &skill_canon)
