@@ -760,11 +760,14 @@ description: first
 Do the thing.
 ";
         let inserted = replace_section(no_lead, "preamble", "Hello.\n").expect("insert");
+        let hello_at = inserted.find("Hello.").expect("hello");
+        let setup_at = inserted.find("# Setup").expect("setup");
+        assert!(hello_at < setup_at, "{inserted}");
+        assert!(!inserted.contains("## preamble"), "{inserted}");
         assert!(inserted.contains("name: demo"), "{inserted}");
-        assert!(inserted.contains("# Setup"), "{inserted}");
-        assert!(inserted.contains("Hello."), "{inserted}");
         let skill = crate::parse_skill(&inserted).expect("no lead parses");
         assert_eq!(skill.name, "demo");
+        assert_eq!(skill.description, "first");
     }
 
     #[test]

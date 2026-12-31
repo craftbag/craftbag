@@ -2602,6 +2602,7 @@ metadata: {origin: later, version: \"1\"}
 Keep this body.
 ";
         let updated = rewrite_metadata_key(mixed, "origin", "new").expect("mixed");
+        assert_eq!(updated.matches("origin: new").count(), 2, "{updated}");
         let skill = parse_skill(&updated).expect("mixed parse");
         assert_eq!(
             skill.metadata.get("origin").map(String::as_str),
