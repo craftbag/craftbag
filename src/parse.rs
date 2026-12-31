@@ -19,6 +19,15 @@ const HYPHEN_BOOL_KEYS: &[(&str, &str)] = &[
 ];
 
 /// Official agentskills fields plus host extensions this crate parses.
+/// Underscore spellings this crate accepts, and the hyphen key Claude Code reads.
+const UNDERSCORE_FRONTMATTER: &[(&str, &str)] = &[
+    ("allowed_tools", "allowed-tools"),
+    ("argument_hint", "argument-hint"),
+    ("when_to_use", "when-to-use"),
+    ("user_invocable", "user-invocable"),
+    ("disable_model_invocation", "disable-model-invocation"),
+];
+
 pub(crate) fn is_known_frontmatter_key(key: &str) -> bool {
     matches!(
         key,
@@ -28,13 +37,20 @@ pub(crate) fn is_known_frontmatter_key(key: &str) -> bool {
             | "compatibility"
             | "metadata"
             | "allowed-tools"
-            | "allowed_tools"
             | "triggers"
             | "argument-hint"
-            | "argument_hint"
             | "when-to-use"
-            | "when_to_use"
-    ) || canonical_bool_yaml_key(key).is_some()
+    ) || UNDERSCORE_FRONTMATTER
+        .iter()
+        .any(|(snake, _)| *snake == key)
+        || canonical_bool_yaml_key(key).is_some()
+}
+
+pub(crate) fn frontmatter_hyphen_for_underscore(key: &str) -> Option<&'static str> {
+    UNDERSCORE_FRONTMATTER
+        .iter()
+        .find(|(snake, _)| *snake == key)
+        .map(|(_, hyphen)| *hyphen)
 }
 
 fn canonical_bool_yaml_key(key: &str) -> Option<&'static str> {
@@ -169,34 +185,52 @@ fn frontmatter_keys_one_edit(a: &str, b: &str) -> bool {
 }
 
 /// Top-level frontmatter keys that parse ignores (not known or host extensions).
-pub(crate) fn unknown_frontmatter_keys(content: &str) -> Vec<String> {
+fn for_each_top_level_frontmatter_key(content: &str, mut visit: impl FnMut(&str)) {
     let Some(yaml) = frontmatter_yaml(content) else {
-        return Vec::new();
+        return;
     };
-    let mut unknown = Vec::new();
     for line in yaml.lines() {
         if line_is_yaml_indented(line) {
             continue;
         }
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
-        if trimmed.starts_with("- ") {
+        if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with("- ") {
             continue;
         }
         let Some((key, _)) = trimmed.split_once(':') else {
             continue;
         };
         let key = key.trim();
-        if key.is_empty() || is_known_frontmatter_key(key) {
+        if key.is_empty() {
             continue;
         }
-        if !unknown.iter().any(|k| k == key) {
-            unknown.push(key.to_owned());
-        }
+        visit(key);
     }
+}
+
+pub(crate) fn unknown_frontmatter_keys(content: &str) -> Vec<String> {
+    let mut unknown = Vec::new();
+    for_each_top_level_frontmatter_key(content, |key| {
+        if is_known_frontmatter_key(key) || unknown.iter().any(|k| k == key) {
+            return;
+        }
+        unknown.push(key.to_owned());
+    });
     unknown
+}
+
+pub(crate) fn frontmatter_alias_notes(content: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    for_each_top_level_frontmatter_key(content, |key| {
+        let Some(hyphen) = frontmatter_hyphen_for_underscore(key) else {
+            return;
+        };
+        let note = format!("key {key} is accepted here; Claude Code reads {hyphen}");
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    });
+    notes
 }
 
 /// YAML document-start / document-end: `---` alone on the line.
@@ -4554,6 +4588,19 @@ Body.
         assert_eq!(unknown_frontmatter_keys(input), ["made_up_field"]);
         assert!(is_known_frontmatter_key("triggers"));
         assert!(is_known_frontmatter_key("disable_model_invocation"));
+        for (snake, hyphen) in [
+            ("allowed_tools", "allowed-tools"),
+            ("argument_hint", "argument-hint"),
+            ("when_to_use", "when-to-use"),
+            ("user_invocable", "user-invocable"),
+            ("disable_model_invocation", "disable-model-invocation"),
+        ] {
+            assert!(is_known_frontmatter_key(snake), "{snake}");
+            assert_eq!(
+                super::frontmatter_hyphen_for_underscore(snake),
+                Some(hyphen)
+            );
+        }
         assert!(!is_known_frontmatter_key("made_up_field"));
         let known = "\
 ---

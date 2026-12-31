@@ -320,6 +320,9 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     )?;
                 } else {
                     writeln_stdout(&format!("ok\t{}", report.name.as_deref().unwrap_or("-")))?;
+                    for note in &report.notes {
+                        writeln_stdout(note)?;
+                    }
                 }
                 Ok(ExitCode::SUCCESS)
             } else if let (true, Some(miss)) = (json, report.miss()) {

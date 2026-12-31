@@ -5868,6 +5868,57 @@ fn validate_path_ignores_unknown_frontmatter_key() {
         report.errors
     );
     assert_eq!(report.name.as_deref(), Some("demo"));
+    assert!(report.notes.is_empty(), "notes={:?}", report.notes);
+}
+
+#[test]
+fn validate_notes_a_lowercase_skill_md_and_an_underscore_key() {
+    let root = tempfile::tempdir().expect("tmp");
+    let pkg = root.path().join("demo");
+    fs::create_dir_all(&pkg).expect("mkdir");
+    fs::write(
+        pkg.join("skill.md"),
+        "---\nname: demo\ndescription: d\nallowed_tools: Read\nargument_hint: file\nwhen_to_use: audits\nuser_invocable: true\ndisable_model_invocation: false\n---\nbody\n",
+    )
+    .expect("write");
+    let report = validate_path(&pkg);
+    assert!(report.ok, "errors={:?}", report.errors);
+    assert!(report.errors.is_empty());
+    let joined = report.notes.join("\n");
+    assert!(
+        joined.contains("loaded skill.md; Claude Code looks for SKILL.md"),
+        "{joined}"
+    );
+    for (snake, hyphen) in [
+        ("allowed_tools", "allowed-tools"),
+        ("argument_hint", "argument-hint"),
+        ("when_to_use", "when-to-use"),
+        ("user_invocable", "user-invocable"),
+        ("disable_model_invocation", "disable-model-invocation"),
+    ] {
+        assert!(
+            joined.contains(&format!(
+                "key {snake} is accepted here; Claude Code reads {hyphen}"
+            )),
+            "{joined}"
+        );
+    }
+    let strict = validate_path_with_options(&pkg, true);
+    assert!(strict.ok, "strict errors={:?}", strict.errors);
+    let plain = root.path().join("plain");
+    fs::create_dir_all(&plain).expect("mkdir");
+    fs::write(
+        plain.join("SKILL.md"),
+        "---\nname: plain\ndescription: d\nallowed-tools: Read\nuser-invocable: true\n---\nbody\n",
+    )
+    .expect("hyphen");
+    let hyphen = validate_path(&plain);
+    assert!(hyphen.ok, "{:?}", hyphen.errors);
+    assert!(
+        hyphen.notes.is_empty(),
+        "hyphen keys and SKILL.md need no note: {:?}",
+        hyphen.notes
+    );
 }
 
 #[test]
