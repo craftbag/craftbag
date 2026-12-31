@@ -765,7 +765,7 @@ fn classify_package_dir(dir: &Path) -> PackageDirKind {
 
 fn package_dir_escapes(root_canon: Option<&Path>, dir: &Path) -> bool {
     let Some(root_c) = root_canon else {
-        return false;
+        return true;
     };
     match dir.canonicalize() {
         Ok(dir_c) => !dir_c.starts_with(root_c),

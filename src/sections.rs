@@ -361,13 +361,7 @@ fn skip_atx_indent(line: &str) -> Option<&str> {
 }
 
 fn atx_heading(line: &str) -> Option<(u8, String)> {
-    let mut rest = line.trim_end_matches(['\n', '\r']);
-    let mut spaces = 0;
-    let bytes = rest.as_bytes();
-    while spaces < 3 && spaces < bytes.len() && bytes[spaces] == b' ' {
-        spaces += 1;
-    }
-    rest = &rest[spaces..];
+    let rest = skip_atx_indent(trim_line_end(line))?;
     let hashes = rest.bytes().take_while(|b| *b == b'#').count();
     if hashes == 0 || hashes > 6 {
         return None;
