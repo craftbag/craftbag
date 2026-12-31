@@ -32,6 +32,14 @@ fn every_skill_edit_round_trips_the_corpus() {
         let before = parse_skill(&fixture.text).unwrap_or_else(|err| {
             panic!("{} did not parse: {err}\n{}", fixture.name, fixture.text)
         });
+        if fixture.name == "trigger list item block" {
+            assert_eq!(
+                before.triggers,
+                vec!["ship it\ntoday".to_owned()],
+                "{}",
+                fixture.name
+            );
+        }
         let described = edit_description(&fixture);
         assert_frontmatter(&fixture, &before, &described, "description");
         assert_eq!(described.description, "round trip description");
@@ -288,6 +296,10 @@ fn edit_metadata(fixture: &Fixture) -> Skill {
     let text = rewrite_disk(fixture, |root| {
         set_skill_metadata_field(root, "demo", "origin", "stamped").expect(fixture.name)
     });
+    if fixture.name == "two metadata maps" {
+        assert_eq!(text.matches("origin: stamped").count(), 2, "{text}");
+        assert!(text.contains("version: \"1\""), "{text}");
+    }
     parse_ok(fixture, &text)
 }
 
