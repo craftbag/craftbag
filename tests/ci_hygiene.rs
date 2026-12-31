@@ -383,6 +383,26 @@ fn readme_names_the_product_and_is_path_filtered() {
         "Getting started must name validate --strict"
     );
     assert!(
+        readme.contains("skill folders already on disk"),
+        "README must say Craftbag reads folders on disk, so a reply is not another registry"
+    );
+    assert!(
+        readme.contains("Claude Code reads `.claude/skills`"),
+        "README must name the Claude Code folder"
+    );
+    assert!(
+        readme.contains("description shares no words with the context"),
+        "README must show the why line a silent skill produces"
+    );
+    assert!(
+        readme.contains("loaded skill.md; Claude Code looks for SKILL.md"),
+        "README must show the skill.md validate note next to the commands"
+    );
+    assert!(
+        readme.contains("Claude Code reads allowed-tools"),
+        "README must show the underscore-key validate note"
+    );
+    assert!(
         readme.contains("## Library"),
         "README must show a library embedder path"
     );
