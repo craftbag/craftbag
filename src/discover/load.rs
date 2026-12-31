@@ -9,7 +9,7 @@ use crate::skip::{SkillSkip, SkipKind};
 use crate::source::SkillSource;
 
 use super::DiscoveryOptions;
-use super::path::{IgnorePrefix, path_is_ignored, stays_under};
+use super::path::{IgnorePrefix, home_dir, path_is_ignored, stays_under};
 
 #[cfg(test)]
 thread_local! {
@@ -249,15 +249,19 @@ pub(super) fn load_skills_from_dir(
             }
         };
         if !stays_under(&path, dir) {
-            skips.push(SkillSkip {
-                path: skill_file,
-                name: None,
-                kind: SkipKind::Unreadable,
-                detail: "skill package symlink escapes walk root".to_owned(),
-                winner_path: None,
-                host_token: None,
-            });
-            continue;
+            let user_alias_under_home = *load.source == SkillSource::User
+                && home_dir().is_some_and(|home| stays_under(&path, &home));
+            if !user_alias_under_home {
+                skips.push(SkillSkip {
+                    path: skill_file,
+                    name: None,
+                    kind: SkipKind::Unreadable,
+                    detail: "skill package symlink escapes walk root".to_owned(),
+                    winner_path: None,
+                    host_token: None,
+                });
+                continue;
+            }
         }
         if skip_if_skill_md_escapes_package(&skill_file, skips) {
             continue;

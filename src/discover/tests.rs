@@ -11,7 +11,35 @@ use crate::skill::SKILL_MD_MAX_BYTES;
 use crate::skip::{SkillSkip, SkipKind};
 use crate::source::SkillSource;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+fn try_dir_alias(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link).is_ok()
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link.display().to_string(),
+                &target.display().to_string(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (target, link);
+        false
+    }
+}
 
 fn empty_home_discover(
     cwd: &std::path::Path,
@@ -2852,6 +2880,139 @@ fn user_skills_dir_is_user_source() {
     );
     assert_eq!(report.skills.len(), 1);
     assert_eq!(report.skills[0].source, SkillSource::User);
+}
+
+#[test]
+fn user_dir_package_symlink_under_home_loads() {
+    let cwd = tempfile::tempdir().expect("cwd");
+    let home = tempfile::tempdir().expect("home");
+    let bundled = home.path().join("bundled").join("review");
+    write_skill(&bundled, "review", "BUNDLED_BODY");
+    let skills = home.path().join("skills");
+    fs::create_dir_all(&skills).expect("mkdir");
+    assert!(
+        try_dir_alias(&bundled, &skills.join("review")),
+        "need a directory alias for this test"
+    );
+    let report = with_home_override(Some(home.path().to_path_buf()), || {
+        discover(
+            cwd.path(),
+            &DiscoveryOptions {
+                user_skills_dir: Some(skills),
+                implicit_roots: false,
+                ..DiscoveryOptions::default()
+            },
+        )
+    });
+    assert_eq!(
+        report
+            .skills
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["review"],
+        "user-dir alias under home must load: {:?}",
+        report
+    );
+    assert!(
+        report.skills[0].content.contains("BUNDLED_BODY"),
+        "{}",
+        report.skills[0].content
+    );
+    assert_eq!(report.skills[0].source, SkillSource::User);
+    assert!(
+        report
+            .skips
+            .iter()
+            .all(|skip| skip.kind != SkipKind::Unreadable),
+        "skips={:?}",
+        report.skips
+    );
+}
+
+#[test]
+fn user_dir_package_symlink_outside_home_is_unreadable() {
+    let cwd = tempfile::tempdir().expect("cwd");
+    let home = tempfile::tempdir().expect("home");
+    let outside = tempfile::tempdir().expect("out");
+    write_skill(&outside.path().join("stolen"), "stolen", "SECRET_BODY");
+    let skills = home.path().join("skills");
+    fs::create_dir_all(&skills).expect("mkdir");
+    assert!(
+        try_dir_alias(&outside.path().join("stolen"), &skills.join("stolen")),
+        "need a directory alias for this test"
+    );
+    let report = with_home_override(Some(home.path().to_path_buf()), || {
+        discover(
+            cwd.path(),
+            &DiscoveryOptions {
+                user_skills_dir: Some(skills),
+                implicit_roots: false,
+                ..DiscoveryOptions::default()
+            },
+        )
+    });
+    assert!(
+        report.skills.iter().all(|s| s.name != "stolen"),
+        "outside-home alias must not load: {:?}",
+        report.skills
+    );
+    assert!(
+        report
+            .skills
+            .iter()
+            .all(|s| !s.content.contains("SECRET_BODY")),
+        "{:?}",
+        report.skills
+    );
+    let skip = report
+        .skips
+        .iter()
+        .find(|s| s.kind == SkipKind::Unreadable)
+        .expect("unreadable skip");
+    assert!(
+        skip.detail.contains("escapes"),
+        "skip detail must name the escape: {}",
+        skip.detail
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn agents_package_symlink_under_home_stays_unreadable() {
+    let home = tempfile::tempdir().expect("home");
+    let bundled = home.path().join("bundled").join("review");
+    write_skill(&bundled, "review", "BUNDLED_BODY");
+    let proj = home.path().join("proj");
+    let skills = proj.join(".agents").join("skills");
+    fs::create_dir_all(&skills).expect("mkdir");
+    std::process::Command::new("git")
+        .args(["init"])
+        .current_dir(&proj)
+        .status()
+        .expect("git init");
+    assert!(
+        try_dir_alias(&bundled, &skills.join("review")),
+        "need a directory alias for this test"
+    );
+    let report = with_home_override(Some(home.path().to_path_buf()), || {
+        discover(&proj, &DiscoveryOptions::default())
+    });
+    assert!(
+        report.skills.iter().all(|s| s.name != "review"),
+        "project .agents alias must not load even under home: {:?}",
+        report.skills
+    );
+    let skip = report
+        .skips
+        .iter()
+        .find(|s| s.kind == SkipKind::Unreadable)
+        .expect("unreadable skip");
+    assert!(
+        skip.detail.contains("escapes"),
+        "skip detail must name the escape: {}",
+        skip.detail
+    );
 }
 
 #[test]
