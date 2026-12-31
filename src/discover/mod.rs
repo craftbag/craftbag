@@ -60,6 +60,10 @@ pub struct DiscoveryOptions {
     /// unset or blank home is an unreadable skip, not a cwd join. A
     /// token that collapses after whitespace trim (` /..`, `/ ..`) is
     /// an unreadable skip (same refuse as extra-path).
+    /// A child package directory that is a symlink still loads when the
+    /// target stays under home (Grok `skills/` aliases into `bundled/`).
+    /// A project `.agents` package symlink that leaves that walk root
+    /// stays unreadable.
     pub user_skills_dir: Option<PathBuf>,
     /// When true, names outside `a-z0-9-` are a `parse_error` skip.
     /// Default is off: Unicode / NFKC names still load.

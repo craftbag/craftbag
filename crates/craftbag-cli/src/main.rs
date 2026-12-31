@@ -47,7 +47,7 @@ struct DiscoveryArgs {
     /// Opt-in vendor trees: bline, claude, cursor, grok. Example: --vendor claude
     #[arg(long, value_delimiter = ',')]
     vendor: Vec<String>,
-    /// User skills root (child dirs are packages). Refuses a line separator or a token that collapses after whitespace (` /..`, `/tmp/ ..`). `~/`, `~\`, and `~//` stay under home. Explicit `/` and `/..` stay host-chosen roots. A missing path is reported as unreadable. A dangling symlink says dangling symlink. Example: --user-dir ~/myskills
+    /// User skills root (child dirs are packages). A child directory symlink still loads when the target stays under home. Refuses a line separator or a token that collapses after whitespace (` /..`, `/tmp/ ..`). `~/`, `~\`, and `~//` stay under home. Explicit `/` and `/..` stay host-chosen roots. A missing path is reported as unreadable. A dangling symlink says dangling symlink. Example: --user-dir ~/myskills
     #[arg(long = "user-dir")]
     user_dir: Option<PathBuf>,
     /// Reject names outside `a-z0-9-`. Default still allows Unicode / NFKC.
