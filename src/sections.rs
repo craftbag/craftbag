@@ -109,8 +109,10 @@ pub fn split_sections(content: &str) -> Vec<SkillSection> {
 ///
 /// `key` matches the slug or the heading title. The heading line stays.
 /// A heading inside a fence is not the end of the section.
+/// When no matching heading exists, a `## {key}` heading is appended to
+/// the body and then given `body`.
 pub fn replace_section(content: &str, key: &str, body: &str) -> Result<String, String> {
-    let span = section_span(content, key)?;
+    let (content, span) = with_section(content, key)?;
     let mut section = String::new();
     if span.heading {
         let heading = first_line(&content[span.start..span.end]);
@@ -135,8 +137,10 @@ pub fn replace_section(content: &str, key: &str, body: &str) -> Result<String, S
 ///
 /// The bullet is `- {text}` unless `text` already starts with `- `.
 /// A heading inside a fence is not the end of the section.
+/// When no matching heading exists, a `## {key}` heading is appended to
+/// the body and the bullet is inserted under it.
 pub fn add_bullet(content: &str, key: &str, text: &str) -> Result<String, String> {
-    let span = section_span(content, key)?;
+    let (content, span) = with_section(content, key)?;
     let section = &content[span.start..span.end];
     let kept = section.trim_end().len();
     let item = if text.starts_with("- ") {
@@ -197,6 +201,30 @@ fn atx_offsets(content: &str) -> Vec<AtxAt> {
         }
     }
     headings
+}
+
+fn with_section(content: &str, key: &str) -> Result<(String, SectionSpan), String> {
+    if let Ok(span) = section_span(content, key) {
+        return Ok((content.to_owned(), span));
+    }
+    let created = append_missing_heading(content, key);
+    let span = section_span(&created, key)?;
+    Ok((created, span))
+}
+
+fn append_missing_heading(content: &str, key: &str) -> String {
+    let mut out = content.to_owned();
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    if !out.ends_with("\n\n") {
+        out.push('\n');
+    }
+    out.push_str("## ");
+    out.push_str(key);
+    out.push('\n');
+    out.push('\n');
+    out
 }
 
 fn section_span(content: &str, key: &str) -> Result<SectionSpan, String> {
@@ -693,6 +721,63 @@ Use it.
         let body_heading = notes.body.find("## Notes").expect("heading");
         let body_bullet = notes.body.find("- one more").expect("bullet");
         assert!(body_bullet > body_heading, "{}", notes.body);
+    }
+
+    #[test]
+    fn add_bullet_creates_a_missing_heading() {
+        let content = "---\nname: demo\ndescription: d\n---\nBody.\n";
+        let updated = add_bullet(content, "Notes", "one").expect("create the heading");
+        assert!(updated.contains("name: demo"), "{updated}");
+        assert!(updated.contains("description: d"), "{updated}");
+        assert!(updated.contains("Body."), "{updated}");
+        assert!(updated.contains("## Notes"), "{updated}");
+        let notes = split_sections(&updated)
+            .into_iter()
+            .find(|section| section.title == "Notes")
+            .expect("notes");
+        assert_eq!(notes.level, 2);
+        assert!(notes.body.contains("- one"), "{}", notes.body);
+        assert!(!notes.body.contains("Body."), "{}", notes.body);
+    }
+
+    #[test]
+    fn replace_section_creates_a_missing_heading() {
+        let content = "---\nname: demo\ndescription: d\n---\nBody.\n";
+        let updated = replace_section(content, "Notes", "replaced").expect("create the heading");
+        assert!(updated.contains("name: demo"), "{updated}");
+        assert!(updated.contains("Body."), "{updated}");
+        assert!(updated.contains("## Notes"), "{updated}");
+        let notes = split_sections(&updated)
+            .into_iter()
+            .find(|section| section.title == "Notes")
+            .expect("notes");
+        assert_eq!(notes.level, 2);
+        assert!(notes.body.contains("replaced"), "{}", notes.body);
+        assert!(!notes.body.contains("Body."), "{}", notes.body);
+    }
+
+    #[test]
+    fn add_bullet_creates_a_heading_when_only_a_fenced_heading_exists() {
+        let content = concat!(
+            "---\nname: demo\ndescription: d\n---\nBody.\n\n",
+            "```markdown\n## Notes\n```\n",
+        );
+        let updated = add_bullet(content, "Notes", "one").expect("create");
+        assert!(updated.contains("```markdown\n## Notes\n```"), "{updated}");
+        let fence = updated.find("```markdown").expect("fence");
+        let close = updated[fence + 3..]
+            .find("```")
+            .map(|index| fence + 3 + index)
+            .expect("close");
+        let heading = updated.rfind("## Notes").expect("created heading");
+        let bullet = updated.find("- one").expect("bullet");
+        assert!(heading > close, "{updated}");
+        assert!(bullet > heading, "{updated}");
+        let notes = split_sections(&updated)
+            .into_iter()
+            .find(|section| section.title == "Notes")
+            .expect("notes");
+        assert!(notes.body.contains("- one"), "{}", notes.body);
     }
 
     fn assert_frontmatter_lines_stay(text: &str, comment: &str) {
