@@ -19,17 +19,53 @@ pub fn sanitize_error_token(raw: &str) -> String {
 }
 
 /// Frontmatter or agentskills field failure.
-#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+///
+/// [`ParseError::NeedsQuotes`] is the only quote failure. Its Display
+/// text is stable. Hosts match `field` and `raw`, not the sentence.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseError {
     /// The file does not contain YAML frontmatter delimiters (`---`).
-    #[error("missing YAML frontmatter")]
     MissingFrontmatter,
     /// A required frontmatter field is absent.
-    #[error("missing required field: {0}")]
     MissingField(String),
     /// The YAML frontmatter could not be parsed.
-    #[error("invalid YAML: {0}")]
     InvalidYaml(String),
+    /// A plain scalar is a YAML 1.1 boolean or null (`null`, `~`).
+    ///
+    /// Display text is stable. A boolean word stays
+    /// `{field}: quote '{raw}' (YAML treats it as a boolean)`.
+    /// `null` and `~` stay the empty-value sentence (`{field} value is empty`).
+    /// Hosts match `field` and `raw`, not those sentences.
+    NeedsQuotes { field: String, raw: String },
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingFrontmatter => f.write_str("missing YAML frontmatter"),
+            Self::MissingField(field) => write!(f, "missing required field: {field}"),
+            Self::InvalidYaml(detail) => write!(f, "invalid YAML: {detail}"),
+            Self::NeedsQuotes { field, raw } => {
+                if is_yaml_null_word(raw) {
+                    let shown_field = sanitize_error_token(field);
+                    write!(f, "{shown_field} value is empty")
+                } else {
+                    let shown_field = sanitize_error_token(field);
+                    let shown = sanitize_error_token(raw.trim());
+                    write!(
+                        f,
+                        "{shown_field}: quote '{shown}' (YAML treats it as a boolean)"
+                    )
+                }
+            }
+        }
+    }
+}
+
+impl std::error::Error for ParseError {}
+
+fn is_yaml_null_word(raw: &str) -> bool {
+    matches!(raw.trim(), "null" | "Null" | "NULL" | "~")
 }
 
 /// Crate-level error. Discovery IO variants land with the discovery slice.

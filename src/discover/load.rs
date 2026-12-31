@@ -457,6 +457,13 @@ pub(super) fn finish_load_parsed_skill(
         return;
     }
     skill.source = source.clone();
+    if skill
+        .metadata
+        .get("origin")
+        .is_some_and(|origin| origin == "community")
+    {
+        skill.source = SkillSource::Community;
+    }
     skill.source_path = Some(skill_file.to_path_buf());
     skills.push(skill);
 }

@@ -76,19 +76,24 @@ pub struct SkillSkip {
     /// `winner_path` so a `SkillMiss` row is not silently winner-less.
     #[serde(default, alias = "winner_path")]
     pub winner_path: Option<PathBuf>,
-    /// Set when discover refused a host `--path` / `user_dir` / validate token.
-    /// Not on the wire. Default `None` for constructed test rows.
+    /// Set when discover refused a host `--path` / `user_dir` / `--ignore` /
+    /// validate token. Not on the wire. Default `None` for constructed test rows.
     #[serde(skip)]
     pub host_token: Option<HostTokenField>,
 }
 
 /// Which host field produced a refused token. Recorded at construction
 /// so miss peel does not grep error prose.
+///
+/// [`Self::Ignore`] is a refused `--ignore` flag. The CLI detail still
+/// starts with `--ignore:`. The classifier reads this field, not that prefix.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostTokenField {
     ExtraPath,
     UserDir,
     Validate,
+    /// Refused `--ignore` prefix.
+    Ignore,
 }
 
 impl HostTokenField {
@@ -97,6 +102,7 @@ impl HostTokenField {
             Self::ExtraPath => "--path / paths",
             Self::UserDir => "--user-dir / user_dir",
             Self::Validate => "validate / skills_validate",
+            Self::Ignore => "--ignore",
         }
     }
 }
@@ -167,19 +173,13 @@ impl SkillSkip {
     /// That skip is not a package identity. Named `load` / `why`
     /// still peel it so a host sees WHAT and which flag to change.
     pub(crate) fn is_host_token_refuse(&self) -> bool {
-        // `--ignore` stays off the public enum. A new variant is a
-        // breaking change for the 0.2.x line.
-        self.host_token.is_some() || self.detail.starts_with("--ignore:")
+        self.host_token.is_some()
     }
 
     pub(crate) fn refused_flag_name(&self) -> &'static str {
-        if self.detail.starts_with("--ignore:") {
-            "--ignore"
-        } else {
-            self.host_token
-                .map(HostTokenField::flag_name)
-                .unwrap_or("--path / paths")
-        }
+        self.host_token
+            .map(HostTokenField::flag_name)
+            .unwrap_or("--path / paths")
     }
 
     pub(crate) fn host_token_refuse(path: PathBuf, detail: String, field: HostTokenField) -> Self {
@@ -194,8 +194,9 @@ impl SkillSkip {
     }
 
     /// Same row as [`Self::host_token_refuse`] for `--ignore`.
-    /// The detail must start with `--ignore:` so miss peel can name
-    /// the flag without a new public enum variant.
+    ///
+    /// The detail still starts with `--ignore:` so the CLI line is unchanged.
+    /// [`Self::is_host_token_refuse`] reads [`HostTokenField::Ignore`], not that prefix.
     pub(crate) fn host_token_refuse_ignore(path: PathBuf, detail: String) -> Self {
         Self {
             path,
@@ -203,7 +204,7 @@ impl SkillSkip {
             kind: SkipKind::Unreadable,
             detail,
             winner_path: None,
-            host_token: None,
+            host_token: Some(HostTokenField::Ignore),
         }
     }
 }
@@ -313,17 +314,19 @@ mod tests {
     use super::{DiscoveryReport, HostTokenField, SkillSkip, SkipKind};
 
     #[test]
-    fn host_token_field_stays_three_variants() {
+    fn host_token_field_names_each_refused_flag() {
         let fields = [
             HostTokenField::ExtraPath,
             HostTokenField::UserDir,
             HostTokenField::Validate,
+            HostTokenField::Ignore,
         ];
         for field in fields {
             let name = match field {
                 HostTokenField::ExtraPath => "--path / paths",
                 HostTokenField::UserDir => "--user-dir / user_dir",
                 HostTokenField::Validate => "validate / skills_validate",
+                HostTokenField::Ignore => "--ignore",
             };
             assert_eq!(field.flag_name(), name);
         }
@@ -331,9 +334,42 @@ mod tests {
             PathBuf::from("~/secret"),
             "--ignore: HOME is unset".to_owned(),
         );
-        assert!(skip.host_token.is_none());
+        assert_eq!(skip.detail, "--ignore: HOME is unset");
+        assert_eq!(skip.host_token, Some(HostTokenField::Ignore));
+        assert_eq!(skip.kind, SkipKind::Unreadable);
         assert!(skip.is_host_token_refuse());
         assert_eq!(skip.refused_flag_name(), "--ignore");
+        let leaves = SkillSkip::host_token_refuse_ignore(
+            PathBuf::from("~/../x"),
+            "--ignore: tilde path would leave home".to_owned(),
+        );
+        assert_eq!(leaves.detail, "--ignore: tilde path would leave home");
+    }
+
+    #[test]
+    fn ignore_refusal_is_a_host_token_without_the_detail_prefix() {
+        let mut skip = SkillSkip::host_token_refuse_ignore(
+            PathBuf::from("~/secret"),
+            "--ignore: HOME is unset".to_owned(),
+        );
+        let json = serde_json::to_value(&skip).expect("ser");
+        assert!(json.get("host_token").is_none(), "{json}");
+        assert!(json.get("hostToken").is_none(), "{json}");
+        assert_eq!(json["kind"], "unreadable");
+        assert_eq!(json["code"], "unreadable");
+        assert_eq!(json["detail"], "--ignore: HOME is unset");
+        skip.detail = "HOME is unset".to_owned();
+        assert!(skip.is_host_token_refuse());
+        assert_eq!(skip.refused_flag_name(), "--ignore");
+        assert_eq!(skip.host_token, Some(HostTokenField::Ignore));
+        assert_eq!(skip.kind, SkipKind::Unreadable);
+        let src = include_str!("skip.rs");
+        let prefix = ["starts", "_with"].join("");
+        let flag = ["--", "ignore:"].join("");
+        assert!(
+            !src.contains(&format!("{prefix}(\"{flag}\")")),
+            "classifier must not read the --ignore detail prefix"
+        );
     }
 
     #[test]

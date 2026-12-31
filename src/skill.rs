@@ -439,6 +439,7 @@ mod tests {
             "extraPath",
             "agents",
             "user",
+            "community",
             "claude",
             "config",
         ])

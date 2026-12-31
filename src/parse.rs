@@ -242,35 +242,81 @@ pub(crate) fn opening_fence_prefix(content: &str) -> Option<(&str, &str)> {
     Some((&content[..prefix_len], rest))
 }
 
+/// Exact fence spans. Editors render these bytes. [`split_frontmatter`]
+/// is the trimmed view of the same split.
+pub(crate) struct FrontmatterParts<'a> {
+    pub prefix: &'a str,
+    /// Opening fence line, including its line ending when the line has one.
+    pub opening: &'a str,
+    /// YAML between the fences, including the newline that precedes the close.
+    pub yaml: &'a str,
+    /// Closing fence line, including its line ending when the line has one.
+    pub closing: &'a str,
+    /// Bytes after the closing fence line. Not trimmed.
+    pub rest: &'a str,
+}
+
+/// Same fence rules as [`split_frontmatter`], keeping the prefix and the
+/// bytes after the close so an edit can put them back unchanged.
+pub(crate) fn frontmatter_parts(content: &str) -> Option<FrontmatterParts<'_>> {
+    let (prefix, trimmed) = opening_fence_prefix(content)?;
+    let first_end = trimmed.find('\n').unwrap_or(trimmed.len());
+    let opening_len = if first_end < trimmed.len() {
+        first_end + 1
+    } else {
+        first_end
+    };
+    let opening = &trimmed[..opening_len];
+    let after_open = &trimmed[opening_len..];
+    if fence_starts(after_open) {
+        let line_end = after_open.find('\n').unwrap_or(after_open.len());
+        let closing_len = if line_end < after_open.len() {
+            line_end + 1
+        } else {
+            line_end
+        };
+        return Some(FrontmatterParts {
+            prefix,
+            opening,
+            yaml: "",
+            closing: &after_open[..closing_len],
+            rest: &after_open[closing_len..],
+        });
+    }
+    let close_nl = find_yaml_close(after_open)?;
+    let yaml = &after_open[..close_nl + 1];
+    let after_close = &after_open[close_nl + 1..];
+    let close_line_end = after_close.find('\n').unwrap_or(after_close.len());
+    let closing_len = if close_line_end < after_close.len() {
+        close_line_end + 1
+    } else {
+        close_line_end
+    };
+    Some(FrontmatterParts {
+        prefix,
+        opening,
+        yaml,
+        closing: &after_close[..closing_len],
+        rest: &after_close[closing_len..],
+    })
+}
+
 /// Split `--- yaml --- body`. Parse, peek, unknown-key scan, and the
 /// section heading scan share this so a delimiter change cannot drift
 /// across those paths.
 fn split_frontmatter(content: &str) -> Option<(&str, &str)> {
-    let (_, trimmed) = opening_fence_prefix(content)?;
-    let first_end = trimmed.find('\n').unwrap_or(trimmed.len());
-    // Keep the newline that ends the open fence. Stripping every leading
-    // newline made `---\n---\n` look like a missing close: the close search
-    // only sees a fence after `\n`.
-    let after_open = if first_end < trimmed.len() {
-        &trimmed[first_end + 1..]
-    } else {
-        ""
-    };
-    if fence_starts(after_open) {
-        let line_end = after_open.find('\n').unwrap_or(after_open.len());
-        let body = if line_end < after_open.len() {
-            after_open[line_end + 1..].trim_start_matches(['\r', '\n'])
-        } else {
-            ""
-        };
-        return Some(("", body));
-    }
-    let close_nl = find_yaml_close(after_open)?;
-    let yaml = &after_open[..close_nl];
-    let after_close = &after_open[close_nl + 1..];
-    let close_line_end = after_close.find('\n').unwrap_or(after_close.len());
-    let body = after_close[close_line_end..].trim_start_matches(['\r', '\n']);
+    let parts = frontmatter_parts(content)?;
+    // The close search matches `\n---`, so the yaml span includes that
+    // newline. Drop only that newline. A preceding `\r` stays, matching
+    // the bytes parse has always seen.
+    let yaml = parts.yaml.strip_suffix('\n').unwrap_or(parts.yaml);
+    let body = parts.rest.trim_start_matches(['\r', '\n']);
     Some((yaml, body))
+}
+
+/// Opening `---` whose close never arrives. A body with no fence is false.
+pub(crate) fn frontmatter_unclosed(content: &str) -> bool {
+    opening_fence_prefix(content).is_some() && split_frontmatter(content).is_none()
 }
 
 /// Byte start of the body suffix from `split_frontmatter`.
@@ -302,6 +348,10 @@ fn frontmatter_yaml(content: &str) -> Option<&str> {
 ///
 /// `source` defaults to [`crate::SkillSource::Agents`]; callers override it
 /// from the discovery root.
+///
+/// A bare YAML boolean or `null` on `description` is still invalid YAML.
+/// Use [`crate::quote_plain_scalars`] before parse, or write through
+/// [`crate::write_skill_package`].
 pub fn parse_skill(content: &str) -> Result<Skill, ParseError> {
     let (yaml_block, body) = split_frontmatter(content).ok_or(ParseError::MissingFrontmatter)?;
     #[cfg(test)]
@@ -329,6 +379,24 @@ pub fn parse_skill(content: &str) -> Result<Skill, ParseError> {
     }
 
     Ok(skill)
+}
+
+/// `description` or `compatibility` already over the agentskills cap.
+///
+/// Display matches [`parse_skill`]. Callers that refuse an edit of that
+/// file return this string and leave the bytes alone.
+pub(crate) fn rejected_overlong_scalar(content: &str) -> Option<String> {
+    match parse_skill(content) {
+        Err(ParseError::InvalidYaml(msg)) => {
+            if msg.starts_with("description exceeds ") || msg.starts_with("compatibility exceeds ")
+            {
+                Some(ParseError::InvalidYaml(msg).to_string())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 /// NFKC form of a skill name (skills-ref / agentskills Unicode policy).
@@ -603,11 +671,11 @@ pub(crate) fn yaml_plain_scalar_needs_quotes(raw: &str) -> bool {
     unquoted_yaml_bool_word(raw) || unquoted_yaml_null(raw)
 }
 
-/// `name: off` is not an empty field. Say which word to quote.
-fn unquoted_bool_quote_message(field: &str, raw: &str) -> String {
-    let shown_field = crate::sanitize_error_token(field);
-    let shown = crate::sanitize_error_token(raw.trim());
-    format!("{shown_field}: quote '{shown}' (YAML treats it as a boolean)")
+fn needs_quotes_error(field: &str, raw: &str) -> ParseError {
+    ParseError::NeedsQuotes {
+        field: field.to_owned(),
+        raw: raw.trim().to_owned(),
+    }
 }
 
 /// A scalar wrapped in `"` or `'`. The whole value is one token.
@@ -663,19 +731,14 @@ fn reject_optional_string_bool(key: &str, raw_value: &str) -> Result<(), ParseEr
     if !unquoted_yaml_bool_word(raw_value) {
         return Ok(());
     }
-    Err(ParseError::InvalidYaml(unquoted_bool_quote_message(
-        key, raw_value,
-    )))
+    Err(needs_quotes_error(key, raw_value))
 }
 
 fn reject_metadata_bool_word(raw: &str) -> Result<(), ParseError> {
     if !unquoted_yaml_bool_word(raw) {
         return Ok(());
     }
-    Err(ParseError::InvalidYaml(unquoted_bool_quote_message(
-        "metadata value",
-        raw,
-    )))
+    Err(needs_quotes_error("metadata value", raw))
 }
 
 fn unquoted_yaml_flow_map(raw: &str) -> bool {
@@ -968,13 +1031,11 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
 
             match key {
                 "name" => {
-                    if unquoted_yaml_bool_word(raw_value) {
+                    if unquoted_yaml_bool_word(raw_value) || unquoted_yaml_null(raw_value) {
                         if !peek_starts_yaml_list(&mut lines) {
-                            return Err(ParseError::InvalidYaml(unquoted_bool_quote_message(
-                                "name", raw_value,
-                            )));
+                            return Err(needs_quotes_error("name", raw_value));
                         }
-                    } else if value.is_empty() || unquoted_yaml_null(raw_value) {
+                    } else if value.is_empty() {
                         if !peek_starts_yaml_list(&mut lines) {
                             return Err(ParseError::InvalidYaml("name value is empty".to_owned()));
                         }
@@ -990,18 +1051,9 @@ pub(crate) fn parse_frontmatter(yaml: &str) -> Result<Skill, ParseError> {
                             "description must be a string, got: {shown}"
                         )));
                     }
-                    if unquoted_yaml_bool_word(raw_value) {
+                    if unquoted_yaml_bool_word(raw_value) || unquoted_yaml_null(raw_value) {
                         if !peek_starts_yaml_list(&mut lines) {
-                            return Err(ParseError::InvalidYaml(unquoted_bool_quote_message(
-                                "description",
-                                raw_value,
-                            )));
-                        }
-                    } else if unquoted_yaml_null(raw_value) {
-                        if !peek_starts_yaml_list(&mut lines) {
-                            return Err(ParseError::InvalidYaml(
-                                "description value is empty".to_owned(),
-                            ));
+                            return Err(needs_quotes_error("description", raw_value));
                         }
                     } else if value.is_empty() {
                         if quoted_yaml_scalar(raw_value) {
@@ -1765,7 +1817,7 @@ fn require_bool_yaml(key: &str, value: &str) -> Result<bool, ParseError> {
     })
 }
 
-fn strip_yaml_inline_comment(raw: &str) -> &str {
+pub(crate) fn strip_yaml_inline_comment(raw: &str) -> &str {
     let s = raw.trim();
     if s.starts_with('#') {
         return "";
@@ -1826,6 +1878,25 @@ fn unescape_double_quoted(inner: &str) -> String {
             Some('n') => out.push('\n'),
             Some('t') => out.push('\t'),
             Some('r') => out.push('\r'),
+            Some('u') => {
+                let hex: String = chars.clone().take(4).collect();
+                if hex.len() == 4 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+                    for _ in 0..4 {
+                        chars.next();
+                    }
+                    match u32::from_str_radix(&hex, 16).ok().and_then(char::from_u32) {
+                        Some(ch) => out.push(ch),
+                        None => {
+                            out.push('\\');
+                            out.push('u');
+                            out.push_str(&hex);
+                        }
+                    }
+                } else {
+                    out.push('\\');
+                    out.push('u');
+                }
+            }
             Some(other) => {
                 out.push('\\');
                 out.push(other);
@@ -3172,6 +3243,14 @@ body
         for token in ["y", "n", "Y", "N"] {
             let description = format!("---\nname: kept\ndescription: {token}\n---\nbody\n");
             let err = parse_skill(&description).expect_err(&description);
+            assert!(
+                matches!(
+                    err,
+                    ParseError::NeedsQuotes { ref field, ref raw }
+                        if field == "description" && raw == token
+                ),
+                "{token}: {err:?}"
+            );
             let msg = err.to_string();
             assert!(
                 msg.contains(&format!("description: quote '{token}'"))
@@ -3281,6 +3360,36 @@ body
         let trigger = parse_skill("---\nname: kept\ndescription: d\ntriggers: y\n---\nbody\n")
             .expect("a trigger may be the letter");
         assert_eq!(trigger.triggers, vec!["y".to_owned()]);
+    }
+
+    #[test]
+    fn unquoted_bool_is_needs_quotes() {
+        let input = "---\nname: kept\ndescription: yes\n---\nbody\n";
+        let err = parse_skill(input).expect_err("yes");
+        assert_eq!(
+            err,
+            ParseError::NeedsQuotes {
+                field: "description".to_owned(),
+                raw: "yes".to_owned(),
+            }
+        );
+        assert_eq!(
+            err.to_string(),
+            "description: quote 'yes' (YAML treats it as a boolean)"
+        );
+        for raw in ["null", "~"] {
+            let input = format!("---\nname: kept\ndescription: {raw}\n---\nbody\n");
+            let err = parse_skill(&input).expect_err(raw);
+            assert_eq!(
+                err,
+                ParseError::NeedsQuotes {
+                    field: "description".to_owned(),
+                    raw: raw.to_owned(),
+                },
+                "{raw}"
+            );
+            assert_eq!(err.to_string(), "description value is empty", "{raw}");
+        }
     }
 
     #[test]
