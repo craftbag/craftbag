@@ -11477,3 +11477,43 @@ fn discover_metadata_origin_community_is_a_source_token() {
     );
     assert_eq!(active[0].source.as_str(), "community");
 }
+
+#[test]
+fn discover_metadata_origin_community_folds_ascii_case() {
+    let cwd = tempfile::tempdir().expect("cwd");
+    let extra = tempfile::tempdir().expect("extra");
+    for (dir, body) in [
+        (
+            "title",
+            "---\nname: title\ndescription: d\nmetadata:\n  origin: Community\n---\nbody\n",
+        ),
+        (
+            "quoted",
+            "---\nname: quoted\ndescription: d\nmetadata:\n  origin: \"COMMUNITY\"\n---\nbody\n",
+        ),
+        (
+            "local",
+            "---\nname: local\ndescription: d\nmetadata:\n  origin: local\n---\nbody\n",
+        ),
+    ] {
+        let pkg = extra.path().join(dir);
+        fs::create_dir_all(&pkg).expect("mkdir");
+        fs::write(pkg.join("SKILL.md"), body).expect("write");
+    }
+    let report = empty_home_discover(
+        cwd.path(),
+        &DiscoveryOptions {
+            paths: vec![extra.path().display().to_string()],
+            implicit_roots: false,
+            ..DiscoveryOptions::default()
+        },
+    );
+    assert!(report.skips.is_empty(), "skips={:?}", report.skips);
+    let title = find_skill_by_name(&report.skills, "title").expect("title");
+    let quoted = find_skill_by_name(&report.skills, "quoted").expect("quoted");
+    let local = find_skill_by_name(&report.skills, "local").expect("local");
+    assert_eq!(title.source, SkillSource::Community);
+    assert_eq!(quoted.source, SkillSource::Community);
+    assert_eq!(local.source, SkillSource::ExtraPath);
+    assert!(!title.source.empty_triggers_not_always_active());
+}

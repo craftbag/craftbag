@@ -105,7 +105,8 @@ and `SkillSource::from_host_token` to accept Bline list / TUI tokens
 `bline` / `claude` / `cursor` / `grok`, or the on-disk form `.claude`).
 Vendor spellings match `parse_vendor_roots` (`.Claude` / `Claude` are
 `claude`). `project` has no v1 variant. `metadata.origin: community`
-loads as `SkillSource::Community`. Hosts do not remap that enum.
+loads as `SkillSource::Community` in any ASCII case, from `parse_skill`
+and from discover. Hosts do not remap that enum.
 
 CLI `--vendor` and MCP `vendor` reject unknown tokens
 (`SkillSource::parse_vendor_roots`). A typo is an error, not an empty

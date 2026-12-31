@@ -23,10 +23,12 @@ pub enum SkillSource {
     Vendor { name: String },
     /// Extra path from the host (`DiscoveryOptions.paths` later).
     ExtraPath,
-    /// `metadata.origin: community` after load.
+    /// `metadata.origin` is `community` in any ASCII case.
     ///
-    /// The wire token is `community`. Empty triggers stay always-active,
-    /// the same as [`Self::Agents`]. Hosts do not remap this variant.
+    /// [`crate::parse_skill`] and discover share [`Self::metadata_origin_is_community`].
+    /// Quoted and bare values are the same after parse. The wire token is
+    /// `community`. Empty triggers stay always-active, the same as
+    /// [`Self::Agents`]. Hosts do not remap this variant.
     Community,
 }
 
@@ -141,6 +143,15 @@ impl SkillSource {
     /// Claude / Cursor / Grok product rule. [`Self::Vendor`] `bline` is
     /// not in this set ([`crate::filter_skills`] still auto-injects it).
     pub const COMPAT_VENDOR_TOKENS: &'static [&'static str] = &["claude", "cursor", "grok"];
+
+    /// True when `metadata.origin` is the community token.
+    ///
+    /// ASCII case only. Surrounding space is ignored. `origin: local`
+    /// is not this token. Parse and discover both call this so a host
+    /// that only parses still gets [`Self::Community`].
+    pub(crate) fn metadata_origin_is_community(origin: &str) -> bool {
+        origin.trim().eq_ignore_ascii_case("community")
+    }
 
     /// True when empty `triggers` must not auto-inject.
     ///

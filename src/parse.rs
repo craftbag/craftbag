@@ -346,8 +346,10 @@ fn frontmatter_yaml(content: &str) -> Option<&str> {
 /// [agentskills.io](https://agentskills.io/specification). Host extensions
 /// (`triggers`, `user-invocable`, …) are accepted as optional frontmatter.
 ///
-/// `source` defaults to [`crate::SkillSource::Agents`]; callers override it
-/// from the discovery root.
+/// `source` is [`crate::SkillSource::Agents`] unless `metadata.origin` is
+/// `community` in any ASCII case, quoted or not, in which case it is
+/// [`crate::SkillSource::Community`]. Discover uses the same comparison
+/// and still overwrites the directory source.
 ///
 /// A bare YAML boolean or `null` on `description` is still invalid YAML.
 /// Use [`crate::quote_plain_scalars`] before parse, or write through
@@ -376,6 +378,13 @@ pub fn parse_skill(content: &str) -> Result<Skill, ParseError> {
                 "compatibility exceeds {SKILL_COMPATIBILITY_MAX_CHARS} characters"
             )));
         }
+    }
+    if skill
+        .metadata
+        .get("origin")
+        .is_some_and(|origin| crate::SkillSource::metadata_origin_is_community(origin))
+    {
+        skill.source = crate::SkillSource::Community;
     }
 
     Ok(skill)
@@ -2048,6 +2057,44 @@ Always rebase.
         assert_eq!(skill.triggers, vec!["git", "commit"]);
         assert!(skill.content.contains("Always rebase."));
         assert_eq!(skill.source, SkillSource::Agents);
+    }
+
+    #[test]
+    fn parse_skill_metadata_origin_community_is_community() {
+        let input = "\
+---
+name: demo
+description: community skill
+metadata:
+  origin: community
+---
+body
+";
+        let skill = parse_skill(input).expect("community");
+        assert_eq!(skill.source, crate::SkillSource::Community);
+        assert!(!skill.source.empty_triggers_not_always_active());
+        let folded = "\
+---
+name: demo
+description: community skill
+metadata:
+  origin: \"COMMUNITY\"
+---
+body
+";
+        let folded = parse_skill(folded).expect("quoted");
+        assert_eq!(folded.source, crate::SkillSource::Community);
+        let local = "\
+---
+name: demo
+description: community skill
+metadata:
+  origin: local
+---
+body
+";
+        let local = parse_skill(local).expect("local");
+        assert_eq!(local.source, crate::SkillSource::Agents);
     }
 
     #[test]
