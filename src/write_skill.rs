@@ -354,7 +354,11 @@ fn existing_skill_file(package: &Path) -> Option<PathBuf> {
 /// A `SKILL.md` symlink whose target is outside the collection root
 /// would make a replace write that target. A dangling link fails closed.
 fn skill_symlink_refused(root: &Path, path: &Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(path).ok()?;
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => return Some(io_error(path, &err)),
+    };
     if !meta.file_type().is_symlink() {
         return None;
     }
@@ -377,7 +381,11 @@ fn skill_symlink_refused(root: &Path, path: &Path) -> Option<String> {
 }
 
 fn write_file_bytes(path: &Path, body: &[u8]) -> Result<(), String> {
-    let previous = std::fs::read(path).ok();
+    let previous = match std::fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(io_error(path, &err)),
+    };
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
@@ -1029,7 +1037,11 @@ fn existing_nfkc_sibling(root: &Path, name: &str) -> Result<Option<PathBuf>, Str
 /// A package directory symlink whose target is outside the collection
 /// root would make `new` write that target's `SKILL.md`.
 fn package_symlink_escapes(root: &Path, package: &Path) -> Option<String> {
-    let meta = std::fs::symlink_metadata(package).ok()?;
+    let meta = match std::fs::symlink_metadata(package) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(err) => return Some(io_error(package, &err)),
+    };
     if !meta.file_type().is_symlink() {
         return None;
     }
@@ -1365,6 +1377,33 @@ mod tests {
         let err = commit_new_file(BoomWrite, &path, b"body").expect_err("write");
         assert!(err.contains(&path.display().to_string()), "{err}");
         assert!(!path.exists(), "partial SKILL.md must be removed");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn replace_refuses_when_existing_skill_md_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let written = write_skill_package(root.path(), "demo", "Describe when to use this skill.")
+            .expect("create");
+        let original = std::fs::read(&written).expect("original");
+        let mut write_only = std::fs::metadata(&written).expect("meta").permissions();
+        write_only.set_mode(0o222);
+        std::fs::set_permissions(&written, write_only).expect("chmod");
+        let err = set_skill_frontmatter_field(root.path(), "demo", "license", "MIT")
+            .expect_err("unreadable");
+        let mut restore = std::fs::metadata(&written).expect("meta").permissions();
+        restore.set_mode(0o644);
+        std::fs::set_permissions(&written, restore).expect("chmod back");
+        assert!(
+            err.contains(&written.display().to_string()),
+            "replace must name the unreadable file: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&written).expect("kept"),
+            original,
+            "unreadable replace must not truncate SKILL.md"
+        );
     }
 
     struct BoomWrite;
