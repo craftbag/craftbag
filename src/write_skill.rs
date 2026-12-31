@@ -123,6 +123,9 @@ pub fn write_skill_package_with(
 /// returns the string the caller passed. `user-invocable` and
 /// `disable-model-invocation` take `true` or `false` and leave the other
 /// keys and the body in place.
+/// An indented or BOM-prefixed opening `---` is kept, the same way
+/// [`write_skill_package_with`] keeps it with `replace: true`. A missing
+/// close is still `missing YAML frontmatter`.
 /// A different NFKC sibling is still `skill already exists:`.
 pub fn set_skill_frontmatter_field(
     root: &Path,
@@ -150,6 +153,8 @@ pub fn set_skill_frontmatter_field(
 /// Set one string key inside the `metadata` map of an existing `SKILL.md`.
 ///
 /// Quoting matches a description. Other metadata keys and the body stay.
+/// An indented or BOM-prefixed opening `---` is kept. A missing close is
+/// still `missing YAML frontmatter`.
 /// A different NFKC sibling is still `skill already exists:`.
 pub fn set_skill_metadata_field(
     root: &Path,
@@ -176,6 +181,8 @@ pub fn set_skill_metadata_field(
 /// It replaces the `triggers` sequence, quotes each item the way a
 /// description is quoted, and leaves the other keys and the body in place.
 /// An empty item is kept as one trigger, including the quoted form `- ""`.
+/// An indented or BOM-prefixed opening `---` is kept. A missing close is
+/// still `missing YAML frontmatter`.
 /// A different NFKC sibling is still `skill already exists:`.
 pub fn set_skill_triggers(root: &Path, name: &str, triggers: &[&str]) -> Result<PathBuf, String> {
     let (_name, package) = prepared_package(root, name)?;
@@ -470,6 +477,7 @@ fn rewrite_frontmatter_lines(
     aliases: [&str; 2],
     line_for: impl Fn(&str) -> String,
 ) -> Result<String, String> {
+    let (prefix, content) = opening_fence_parts(content);
     let lines = split_kept_lines(content);
     let ending = default_ending(&lines);
     let mut out = String::new();
@@ -515,7 +523,7 @@ fn rewrite_frontmatter_lines(
     if !saw_open || !saw_close {
         return Err("missing YAML frontmatter".to_owned());
     }
-    Ok(out)
+    Ok(restore_opening_prefix(prefix, out))
 }
 
 fn metadata_key_ok(key: &str) -> Result<(), String> {
@@ -534,6 +542,7 @@ fn metadata_key_ok(key: &str) -> Result<(), String> {
 }
 
 fn rewrite_metadata_key(content: &str, key: &str, value: &str) -> Result<String, String> {
+    let (prefix, content) = opening_fence_parts(content);
     let lines = split_kept_lines(content);
     let ending = default_ending(&lines);
     let mut out = String::new();
@@ -594,7 +603,24 @@ fn rewrite_metadata_key(content: &str, key: &str, value: &str) -> Result<String,
     if !saw_open || !saw_close {
         return Err("missing YAML frontmatter".to_owned());
     }
-    Ok(out)
+    Ok(restore_opening_prefix(prefix, out))
+}
+
+fn opening_fence_parts(content: &str) -> (&str, &str) {
+    match opening_fence_prefix(content) {
+        Some((prefix, rest)) => (prefix, rest),
+        None => ("", content),
+    }
+}
+
+fn restore_opening_prefix(prefix: &str, text: String) -> String {
+    if prefix.is_empty() {
+        return text;
+    }
+    let mut out = String::with_capacity(prefix.len() + text.len());
+    out.push_str(prefix);
+    out.push_str(&text);
+    out
 }
 
 fn metadata_inline_value(text: &str) -> &str {
@@ -1558,6 +1584,62 @@ mod tests {
             let (_root, text) = replace_prefixed_once(prefix);
             assert_prefixed_replace(&text, prefix);
         }
+    }
+
+    #[test]
+    fn field_setters_keep_an_indented_opening_fence() {
+        for prefix in [" ", "   ", "  \u{feff}", "\u{feff}   "] {
+            let root = tempfile::tempdir().expect("root");
+            let path = root.path().join("demo").join("SKILL.md");
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+            let original = format!(
+                "{prefix}---\nname: demo\ndescription: first\nlicense: MIT\n---\n\nKeep this body.\n"
+            );
+            std::fs::write(&path, original).expect("fixture");
+            set_skill_frontmatter_field(root.path(), "demo", "license", "Apache-2.0")
+                .expect("license");
+            let text = std::fs::read_to_string(&path).expect("read license");
+            assert!(text.starts_with(&format!("{prefix}---")), "{text}");
+            let skill = parse_skill(&text).expect("parse license");
+            assert_eq!(skill.license.as_deref(), Some("Apache-2.0"));
+            assert_eq!(skill.description, "first");
+            assert_eq!(skill.content.trim_end(), "Keep this body.");
+
+            set_skill_triggers(root.path(), "demo", &["on"]).expect("triggers");
+            let text = std::fs::read_to_string(&path).expect("read triggers");
+            assert!(text.starts_with(&format!("{prefix}---")), "{text}");
+            let skill = parse_skill(&text).expect("parse triggers");
+            assert_eq!(skill.triggers, vec!["on".to_owned()]);
+            assert_eq!(skill.license.as_deref(), Some("Apache-2.0"));
+
+            set_skill_metadata_field(root.path(), "demo", "origin", "community").expect("origin");
+            let text = std::fs::read_to_string(&path).expect("read origin");
+            assert!(text.starts_with(&format!("{prefix}---")), "{text}");
+            let skill = parse_skill(&text).expect("parse origin");
+            assert_eq!(
+                skill.metadata.get("origin").map(String::as_str),
+                Some("community")
+            );
+            assert_eq!(skill.content.trim_end(), "Keep this body.");
+        }
+    }
+
+    #[test]
+    fn field_setters_refuse_an_indented_open_without_a_close() {
+        let original = " ---\nname: demo\ndescription: first\n";
+        let root = tempfile::tempdir().expect("root");
+        let path = root.path().join("demo").join("SKILL.md");
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        std::fs::write(&path, original).expect("fixture");
+        let err = set_skill_frontmatter_field(root.path(), "demo", "license", "MIT")
+            .expect_err("license");
+        assert!(err.contains("missing YAML frontmatter"), "{err}");
+        let err = set_skill_triggers(root.path(), "demo", &["on"]).expect_err("triggers");
+        assert!(err.contains("missing YAML frontmatter"), "{err}");
+        let err = set_skill_metadata_field(root.path(), "demo", "origin", "community")
+            .expect_err("origin");
+        assert!(err.contains("missing YAML frontmatter"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), original);
     }
 
     #[test]
