@@ -2009,7 +2009,8 @@ mod tests {
                 Ok(())
             }
         }
-        assert!(write_all_ignore_broken_pipe(&mut Closed, "help\n").is_ok());
+        write_all_ignore_broken_pipe(&mut Closed, "help\n")
+            .expect("broken pipe on help text is success");
     }
 
     #[test]
