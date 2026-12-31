@@ -11436,3 +11436,44 @@ fn watch_dirs_omits_ignored_user_dir() {
         report.skills
     );
 }
+
+#[test]
+fn discover_metadata_origin_community_is_a_source_token() {
+    let cwd = tempfile::tempdir().expect("cwd");
+    let extra = tempfile::tempdir().expect("extra");
+    let pkg = extra.path().join("demo");
+    fs::create_dir_all(&pkg).expect("mkdir");
+    fs::write(
+        pkg.join("SKILL.md"),
+        "---\nname: demo\ndescription: community skill\nmetadata:\n  origin: community\n---\nbody\n",
+    )
+    .expect("write");
+    let report = empty_home_discover(
+        cwd.path(),
+        &DiscoveryOptions {
+            paths: vec![pkg.display().to_string()],
+            implicit_roots: false,
+            ..DiscoveryOptions::default()
+        },
+    );
+    assert!(report.skips.is_empty(), "skips={:?}", report.skips);
+    assert_eq!(report.skills.len(), 1, "skills={:?}", report.skills);
+    let skill = &report.skills[0];
+    assert_eq!(skill.source, SkillSource::Community);
+    assert_eq!(skill.source.as_str(), "community");
+    assert_eq!(skill.source.wire_name(), "community");
+    assert_eq!(
+        SkillSource::from_host_token("community"),
+        Some(SkillSource::Community)
+    );
+    assert!(skill.triggers.is_empty());
+    assert!(!skill.source.empty_triggers_not_always_active());
+    assert_ne!(skill.source, SkillSource::Agents);
+    let active = crate::filter_skills(std::slice::from_ref(skill), "unrelated", 10_000);
+    assert_eq!(
+        active.len(),
+        1,
+        "empty community triggers stay always-active"
+    );
+    assert_eq!(active[0].source.as_str(), "community");
+}

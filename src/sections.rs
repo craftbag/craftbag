@@ -5,6 +5,8 @@
 //! Token estimate is 4 characters per token. Below
 //! [`WHOLE_BODY_CHEAPER_TOKENS`] the whole body is cheaper than outline
 //! then section. Does not read `scripts/` / `references/` / `assets/`.
+//! An opening fence with no close makes `replace_section` and `add_bullet`
+//! return `missing YAML frontmatter`, and `split_sections` returns no headings.
 
 use crate::parse::frontmatter_body_offset;
 use crate::sanitize_error_token;
@@ -58,8 +60,13 @@ pub fn estimate_tokens(text: &str) -> usize {
 /// block are not headings. A section replace and a bullet insert use
 /// this fence rule, so a heading inside a fence is not a section boundary.
 /// A `#` line between the frontmatter fences is not a heading either,
-/// including one with up to three leading spaces.
+/// including one with up to three leading spaces. An opening fence with
+/// no close makes `replace_section` and `add_bullet` return
+/// `missing YAML frontmatter`, and `split_sections` returns no headings.
 pub fn split_sections(content: &str) -> Vec<SkillSection> {
+    if crate::parse::frontmatter_unclosed(content) {
+        return Vec::new();
+    }
     let headings = atx_offsets(content);
     let mut out = Vec::new();
     let mut used: Vec<String> = Vec::new();
@@ -112,6 +119,12 @@ pub fn split_sections(content: &str) -> Vec<SkillSection> {
 /// When no matching heading exists, a `## {key}` heading is appended to
 /// the body and then given `body`.
 pub fn replace_section(content: &str, key: &str, body: &str) -> Result<String, String> {
+    if crate::parse::frontmatter_unclosed(content) {
+        return Err("missing YAML frontmatter".to_owned());
+    }
+    if let Some(err) = crate::parse::rejected_overlong_scalar(content) {
+        return Err(err);
+    }
     let (content, span) = with_section(content, key)?;
     let mut section = String::new();
     if span.heading {
@@ -140,6 +153,12 @@ pub fn replace_section(content: &str, key: &str, body: &str) -> Result<String, S
 /// When no matching heading exists, a `## {key}` heading is appended to
 /// the body and the bullet is inserted under it.
 pub fn add_bullet(content: &str, key: &str, text: &str) -> Result<String, String> {
+    if crate::parse::frontmatter_unclosed(content) {
+        return Err("missing YAML frontmatter".to_owned());
+    }
+    if let Some(err) = crate::parse::rejected_overlong_scalar(content) {
+        return Err(err);
+    }
     let (content, span) = with_section(content, key)?;
     let section = &content[span.start..span.end];
     let kept = section.trim_end().len();
@@ -642,6 +661,39 @@ Use it.
         let sections = split_sections(body);
         let keys: Vec<&str> = sections.iter().map(|s| s.key.as_str()).collect();
         assert_eq!(keys, ["one", "two"], "keys={keys:?}");
+    }
+
+    #[test]
+    fn replace_section_refuses_an_unclosed_frontmatter_comment() {
+        let content = "\
+---
+name: demo
+description: first
+# Notes
+license: MIT
+
+## Notes
+
+real
+";
+        let replaced = replace_section(content, "Notes", "next\n").expect_err("replace");
+        assert_eq!(replaced, "missing YAML frontmatter");
+        let bullet = add_bullet(content, "Notes", "one").expect_err("bullet");
+        assert_eq!(bullet, "missing YAML frontmatter");
+        let sections = split_sections(content);
+        let notes = sections
+            .iter()
+            .filter(|section| section.title == "Notes")
+            .count();
+        assert_eq!(notes, 0);
+
+        let body = "## Notes\n\nreal\n";
+        let edited = replace_section(body, "Notes", "next\n").expect("no fence");
+        assert!(edited.contains("## Notes"), "{edited}");
+        assert!(edited.contains("next"), "{edited}");
+        let bullet = add_bullet(body, "Notes", "one").expect("no fence bullet");
+        assert!(bullet.contains("## Notes"), "{bullet}");
+        assert!(bullet.contains("- one"), "{bullet}");
     }
 
     #[test]

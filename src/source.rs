@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 /// Repo-local `.agents/skills` is [`Self::Agents`]. Opt-in vendor trees
 /// (`.bline`, `.claude`, `.cursor`, `.grok`) are [`Self::Vendor`]. Extra
 /// `--paths` are [`Self::ExtraPath`]. A host-supplied user dir is
-/// [`Self::User`].
+/// [`Self::User`]. `metadata.origin: community` is [`Self::Community`]
+/// after load. Hosts do not remap the enum.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SkillSource {
@@ -22,6 +23,11 @@ pub enum SkillSource {
     Vendor { name: String },
     /// Extra path from the host (`DiscoveryOptions.paths` later).
     ExtraPath,
+    /// `metadata.origin: community` after load.
+    ///
+    /// The wire token is `community`. Empty triggers stay always-active,
+    /// the same as [`Self::Agents`]. Hosts do not remap this variant.
+    Community,
 }
 
 impl SkillSource {
@@ -36,6 +42,7 @@ impl SkillSource {
             Self::Agents => "agents",
             Self::Vendor { name } => name.as_str(),
             Self::ExtraPath => "extra",
+            Self::Community => "community",
         }
     }
 
@@ -92,13 +99,13 @@ impl SkillSource {
 
     /// Map a host list / TUI token onto a v1 variant.
     ///
-    /// Accepts `user`, `agents`, `extra` / `extraPath` / `extra_path` / `config`,
-    /// and vendor tokens `bline` / `claude` / `cursor` / `grok`
-    /// (a leading dot is the on-disk tree: `.claude` is `claude`).
-    /// Vendor spellings match [`Self::parse_vendor_token`]: ASCII case
-    /// and surrounding whitespace are ignored. `extra` / `user` stay
-    /// non-vendor. `project` and `community` have no v1 variant (the
-    /// host keeps those).
+    /// Accepts `user`, `agents`, `community`, `extra` / `extraPath` /
+    /// `extra_path` / `config`, and vendor tokens `bline` / `claude` /
+    /// `cursor` / `grok` (a leading dot is the on-disk tree: `.claude`
+    /// is `claude`). Vendor spellings match [`Self::parse_vendor_token`]:
+    /// ASCII case and surrounding whitespace are ignored. `extra` /
+    /// `user` stay non-vendor. `project` has no v1 variant (the host
+    /// keeps that). `community` is [`Self::Community`].
     pub fn from_host_token(token: &str) -> Option<Self> {
         if let Ok(Some(name)) = Self::parse_vendor_token(token) {
             return Some(Self::Vendor { name });
@@ -106,6 +113,7 @@ impl SkillSource {
         match token.trim() {
             "user" => Some(Self::User),
             "agents" => Some(Self::Agents),
+            "community" => Some(Self::Community),
             "extra" | "extraPath" | "extra_path" | "config" => Some(Self::ExtraPath),
             _ => None,
         }
@@ -239,6 +247,12 @@ mod tests {
         assert_eq!(user, "\"user\"");
         assert_eq!(agents, "\"agents\"");
         assert_eq!(extra, "\"extraPath\"");
+        let community = serde_json::to_string(&SkillSource::Community).expect("ser");
+        assert_eq!(community, "\"community\"");
+        assert_eq!(
+            serde_json::from_str::<SkillSource>(&community).expect("de"),
+            SkillSource::Community
+        );
 
         assert_eq!(
             serde_json::from_str::<SkillSource>(&user).expect("de"),
@@ -273,7 +287,8 @@ mod tests {
             SkillSource::User
             | SkillSource::Agents
             | SkillSource::Vendor { .. }
-            | SkillSource::ExtraPath => {}
+            | SkillSource::ExtraPath
+            | SkillSource::Community => {}
         }
     }
 
@@ -305,6 +320,7 @@ mod tests {
         assert!(!SkillSource::Agents.empty_triggers_not_always_active());
         assert!(!SkillSource::User.empty_triggers_not_always_active());
         assert!(!SkillSource::ExtraPath.empty_triggers_not_always_active());
+        assert!(!SkillSource::Community.empty_triggers_not_always_active());
     }
 
     #[test]
@@ -398,7 +414,11 @@ mod tests {
             })
         );
         assert_eq!(SkillSource::from_host_token("project"), None);
-        assert_eq!(SkillSource::from_host_token("community"), None);
+        assert_eq!(
+            SkillSource::from_host_token("community"),
+            Some(SkillSource::Community)
+        );
+        assert_eq!(SkillSource::Community.as_str(), "community");
         assert_eq!(SkillSource::from_host_token("Project"), None);
         assert_eq!(
             SkillSource::from_host_token(".claude"),

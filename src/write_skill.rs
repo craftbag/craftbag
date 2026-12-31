@@ -1,13 +1,16 @@
 //! Write one skill package directory and a quoted `SKILL.md`.
+//!
+//! Edits parse the frontmatter the same way [`crate::parse_skill`] does,
+//! then render. They do not scan for a closing fence themselves.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::error::ParseError;
 use crate::parse::{
-    normalize_skill_name, opening_fence_prefix, skill_names_equal, unquoted_yaml_flow_collection,
-    validate_skill_name, yaml_block_scalar_style, yaml_fence_line_ok,
-    yaml_plain_scalar_needs_quotes,
+    frontmatter_parts, normalize_skill_name, rejected_overlong_scalar, skill_names_equal,
+    strip_yaml_inline_comment, unquoted_yaml_flow_collection, validate_skill_name,
+    yaml_block_scalar_style, yaml_plain_scalar_needs_quotes,
 };
 
 /// Write `root/name/SKILL.md`.
@@ -84,7 +87,10 @@ pub fn write_skill_package_with(
             return Err(err);
         }
         let text = std::fs::read_to_string(&existing).map_err(|err| io_error(&existing, &err))?;
-        let body = apply_replace(&text, &name, spec)?;
+        if let Some(err) = rejected_overlong_scalar(&text) {
+            return Err(err);
+        }
+        let body = rewrite_package_replace(&text, &name, spec)?;
         write_file_bytes(&existing, body.as_bytes())?;
         return Ok(existing);
     }
@@ -127,6 +133,8 @@ pub fn write_skill_package_with(
 /// [`write_skill_package_with`] keeps it with `replace: true`. A missing
 /// close is still `missing YAML frontmatter`.
 /// A different NFKC sibling is still `skill already exists:`.
+/// For an in-memory buffer, use [`rewrite_frontmatter_field`] /
+/// [`rewrite_metadata_key`]. The on-disk setters stay for a package directory.
 pub fn set_skill_frontmatter_field(
     root: &Path,
     name: &str,
@@ -145,6 +153,9 @@ pub fn set_skill_frontmatter_field(
         return Err(err);
     }
     let text = std::fs::read_to_string(&path).map_err(|err| io_error(&path, &err))?;
+    if let Some(err) = rejected_overlong_scalar(&text) {
+        return Err(err);
+    }
     let updated = rewrite_frontmatter_field(&text, field, value)?;
     write_file_bytes(&path, updated.as_bytes())?;
     Ok(path)
@@ -171,6 +182,9 @@ pub fn set_skill_metadata_field(
         return Err(err);
     }
     let text = std::fs::read_to_string(&path).map_err(|err| io_error(&path, &err))?;
+    if let Some(err) = rejected_overlong_scalar(&text) {
+        return Err(err);
+    }
     let updated = rewrite_metadata_key(&text, key, value)?;
     write_file_bytes(&path, updated.as_bytes())?;
     Ok(path)
@@ -193,11 +207,10 @@ pub fn set_skill_triggers(root: &Path, name: &str, triggers: &[&str]) -> Result<
         return Err(err);
     }
     let text = std::fs::read_to_string(&path).map_err(|err| io_error(&path, &err))?;
-    let ending = default_ending(&split_kept_lines(&text));
-    let block = render_triggers_block(triggers, ending);
-    let updated = rewrite_frontmatter_lines(&text, "triggers", ["triggers", "triggers"], |_| {
-        block.clone()
-    })?;
+    if let Some(err) = rejected_overlong_scalar(&text) {
+        return Err(err);
+    }
+    let updated = rewrite_triggers(&text, triggers)?;
     write_file_bytes(&path, updated.as_bytes())?;
     Ok(path)
 }
@@ -236,39 +249,6 @@ fn render_triggers_block(items: &[&str], ending: &str) -> String {
     out
 }
 
-fn apply_replace(
-    content: &str,
-    name: &str,
-    spec: &SkillPackageWrite<'_>,
-) -> Result<String, String> {
-    let (prefix, editable) = match opening_fence_prefix(content) {
-        Some((prefix, rest)) => (prefix, rest),
-        None => ("", content),
-    };
-    if closing_fence_index(&split_kept_lines(editable)).is_none() {
-        return Err("missing YAML frontmatter".to_owned());
-    }
-    let quoted_name = quote_yaml_double(name);
-    let mut text = rewrite_frontmatter_lines(editable, "name", ["name", "name"], |_| {
-        format!("name: {quoted_name}")
-    })?;
-    text = rewrite_frontmatter_field(&text, "description", spec.description)?;
-    if let Some(flag) = spec.user_invocable {
-        let word = if flag { "true" } else { "false" };
-        text = rewrite_frontmatter_field(&text, "user-invocable", word)?;
-    }
-    if let Some(body) = spec.body {
-        text = replace_markdown_body(&text, body)?;
-    }
-    if prefix.is_empty() {
-        return Ok(text);
-    }
-    let mut out = String::with_capacity(prefix.len() + text.len());
-    out.push_str(prefix);
-    out.push_str(&text);
-    Ok(out)
-}
-
 fn render_skill_markdown(name: &str, file: &SkillPackageWrite<'_>) -> String {
     let name_yaml = quote_yaml_double(name);
     let description_yaml = if description_needs_quotes(file.description) {
@@ -301,10 +281,14 @@ fn description_needs_quotes(value: &str) -> bool {
     yaml_plain_scalar_needs_quotes(value)
         || value
             .chars()
-            .any(|c| matches!(c, '#' | '"' | '\'' | '\n' | '\r'))
+            .any(|c| matches!(c, '#' | '"' | '\'' | '\n' | '\r') || yaml_unicode_line_break(c))
         || yaml_block_scalar_style(value).is_some()
         || unquoted_yaml_flow_collection(value)
         || value.trim() != value
+}
+
+fn yaml_unicode_line_break(c: char) -> bool {
+    matches!(c, '\u{0085}' | '\u{2028}' | '\u{2029}')
 }
 
 fn quote_yaml_double(raw: &str) -> String {
@@ -315,6 +299,9 @@ fn quote_yaml_double(raw: &str) -> String {
             '"' => out.push_str("\\\""),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
+            '\u{0085}' => out.push_str("\\u0085"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
             _ => out.push(c),
         }
     }
@@ -473,67 +460,444 @@ fn render_field_line(key: &str, value: &str) -> String {
     format!("{key}: {rendered}")
 }
 
-fn rewrite_frontmatter_field(content: &str, field: &str, value: &str) -> Result<String, String> {
-    let (aliases, parsed_flag) = frontmatter_assignment(field, value)?;
-    rewrite_frontmatter_lines(content, field, aliases, |key| match parsed_flag {
-        Some(flag) => render_bool_line(key, flag),
-        None => render_field_line(key, value),
+struct FmChunk {
+    key: Option<String>,
+    raw: String,
+}
+
+struct FmDoc {
+    prefix: String,
+    opening: String,
+    entries: Vec<FmChunk>,
+    closing: String,
+    rest: String,
+    ending: String,
+}
+
+impl FmDoc {
+    fn render(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&self.prefix);
+        out.push_str(&self.opening);
+        for chunk in &self.entries {
+            out.push_str(&chunk.raw);
+        }
+        out.push_str(&self.closing);
+        out.push_str(&self.rest);
+        out
+    }
+}
+
+fn parse_doc(content: &str) -> Result<FmDoc, String> {
+    let Some(parts) = frontmatter_parts(content) else {
+        return Err("missing YAML frontmatter".to_owned());
+    };
+    let ending = if content.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    Ok(FmDoc {
+        prefix: parts.prefix.to_owned(),
+        opening: parts.opening.to_owned(),
+        entries: chunks_from_yaml(parts.yaml),
+        closing: parts.closing.to_owned(),
+        rest: parts.rest.to_owned(),
+        ending: ending.to_owned(),
     })
 }
 
-fn rewrite_frontmatter_lines(
-    content: &str,
-    field: &str,
-    aliases: [&str; 2],
-    line_for: impl Fn(&str) -> String,
-) -> Result<String, String> {
-    let (prefix, content) = opening_fence_parts(content);
-    let lines = split_kept_lines(content);
-    let ending = default_ending(&lines);
-    let mut out = String::new();
-    let mut in_frontmatter = false;
-    let mut saw_open = false;
-    let mut saw_close = false;
-    let mut replaced = false;
+fn chunks_from_yaml(yaml: &str) -> Vec<FmChunk> {
+    let lines = split_kept_lines(yaml);
+    let mut chunks = Vec::new();
     let mut index = 0;
     while index < lines.len() {
         let (text, full) = lines[index];
-        if !in_frontmatter {
-            out.push_str(full);
-            if !saw_open && fence_line(text) {
-                saw_open = true;
-                in_frontmatter = true;
-            }
+        if let Some(key) = top_level_field_key(text) {
+            let end = skip_field_tail(&lines, index + 1);
+            chunks.push(FmChunk {
+                key: Some(key.to_owned()),
+                raw: join_full_lines(&lines[index..end]),
+            });
+            index = end;
+        } else {
+            chunks.push(FmChunk {
+                key: None,
+                raw: full.to_owned(),
+            });
             index += 1;
+        }
+    }
+    chunks
+}
+
+fn join_full_lines(lines: &[(&str, &str)]) -> String {
+    let mut out = String::new();
+    for (_, full) in lines {
+        out.push_str(full);
+    }
+    out
+}
+
+fn edit_document(
+    content: &str,
+    edit: impl FnOnce(&mut FmDoc) -> Result<(), String>,
+) -> Result<String, String> {
+    let mut doc = parse_doc(content)?;
+    edit(&mut doc)?;
+    Ok(doc.render())
+}
+
+fn assign_field(
+    doc: &mut FmDoc,
+    field: &str,
+    aliases: [&str; 2],
+    line_for: impl Fn(&str) -> String,
+) {
+    let ending = doc.ending.clone();
+    let mut replaced = false;
+    for chunk in &mut doc.entries {
+        let key = match &chunk.key {
+            Some(key) => key.clone(),
+            None => continue,
+        };
+        if !aliases.contains(&key.as_str()) {
             continue;
         }
-        if fence_line(text) {
-            saw_close = true;
-            if !replaced {
-                out.push_str(&line_for(insert_field_name(field)));
-                out.push_str(ending);
-            }
-            for (_, full_rest) in lines.iter().skip(index) {
-                out.push_str(full_rest);
-            }
-            break;
+        let line = line_for(&key);
+        chunk.raw = format!("{line}{ending}");
+        replaced = true;
+    }
+    if !replaced {
+        let key = insert_field_name(field).to_owned();
+        let line = line_for(&key);
+        doc.entries.push(FmChunk {
+            key: Some(key),
+            raw: format!("{line}{ending}"),
+        });
+    }
+}
+
+fn assign_body(doc: &mut FmDoc, body: &str) {
+    let mut rest = String::new();
+    rest.push_str(&doc.ending);
+    rest.push_str(body);
+    if !body.ends_with('\n') {
+        rest.push_str(&doc.ending);
+    }
+    doc.rest = rest;
+}
+
+/// Replace one frontmatter field in a markdown string.
+///
+/// Other keys and the body stay. An indented or BOM opening fence is kept.
+/// A missing close is `missing YAML frontmatter` and the input is not rewritten.
+/// This is the in-memory form of [`set_skill_frontmatter_field`].
+pub fn rewrite_frontmatter_field(
+    content: &str,
+    field: &str,
+    value: &str,
+) -> Result<String, String> {
+    let (aliases, parsed_flag) = frontmatter_assignment(field, value)?;
+    edit_document(content, |doc| {
+        assign_field(doc, field, aliases, |key| match parsed_flag {
+            Some(flag) => render_bool_line(key, flag),
+            None => render_field_line(key, value),
+        });
+        Ok(())
+    })
+}
+
+/// Replace the `triggers` sequence in a markdown string.
+///
+/// This is the in-memory form of [`set_skill_triggers`]. An empty item is
+/// kept. Other keys and the body stay. A missing close is
+/// `missing YAML frontmatter` and the input is not rewritten.
+pub fn rewrite_triggers(content: &str, triggers: &[&str]) -> Result<String, String> {
+    edit_document(content, |doc| {
+        let ending = doc.ending.clone();
+        let block = render_triggers_block(triggers, &ending);
+        assign_field(doc, "triggers", ["triggers", "triggers"], |_| block.clone());
+        Ok(())
+    })
+}
+
+/// In-memory form of [`write_skill_package_with`] with `replace: true`.
+///
+/// `body: None` keeps the body. `user_invocable: None` leaves that key
+/// unset. A missing close is `missing YAML frontmatter` and does not
+/// invent a document.
+pub fn rewrite_package_replace(
+    content: &str,
+    name: &str,
+    spec: &SkillPackageWrite<'_>,
+) -> Result<String, String> {
+    edit_document(content, |doc| {
+        let quoted_name = quote_yaml_double(name);
+        assign_field(doc, "name", ["name", "name"], |_| {
+            format!("name: {quoted_name}")
+        });
+        let description = spec.description;
+        assign_field(doc, "description", ["description", "description"], |key| {
+            render_field_line(key, description)
+        });
+        if let Some(flag) = spec.user_invocable {
+            assign_field(
+                doc,
+                "user-invocable",
+                ["user-invocable", "user_invocable"],
+                |key| render_bool_line(key, flag),
+            );
         }
-        if let Some(key) = top_level_field_key(text) {
-            if aliases.contains(&key) {
-                out.push_str(&line_for(key));
-                out.push_str(line_ending(full, ending));
-                replaced = true;
-                index = skip_field_tail(&lines, index + 1);
+        if let Some(body) = spec.body {
+            assign_body(doc, body);
+        }
+        Ok(())
+    })
+}
+
+/// Quote unquoted YAML 1.1 boolean and null words on scalar fields.
+///
+/// Fields: `name`, `description`, `license`, `compatibility`,
+/// `allowed-tools`, `argument-hint`, `when-to-use`, and string values
+/// inside `metadata`. A value that is already quoted stays. `triggers`
+/// is left alone. A missing close is [`ParseError::MissingFrontmatter`]
+/// (`missing YAML frontmatter`) and the input is not rewritten.
+pub fn quote_plain_scalars(content: &str) -> Result<String, ParseError> {
+    let mut doc = match parse_doc(content) {
+        Ok(doc) => doc,
+        Err(msg) if msg == "missing YAML frontmatter" => {
+            return Err(ParseError::MissingFrontmatter);
+        }
+        Err(msg) => return Err(ParseError::InvalidYaml(msg)),
+    };
+    let mut changed = false;
+    for chunk in &mut doc.entries {
+        let Some(key) = chunk.key.clone() else {
+            continue;
+        };
+        if key == "triggers" {
+            continue;
+        }
+        let next = if key == "metadata" {
+            quote_metadata_chunk(&chunk.raw).map_err(ParseError::InvalidYaml)?
+        } else if scalar_quote_field(&key) {
+            quote_scalar_chunk(&chunk.raw).unwrap_or_else(|| chunk.raw.clone())
+        } else {
+            continue;
+        };
+        if next != chunk.raw {
+            changed = true;
+            chunk.raw = next;
+        }
+    }
+    if !changed {
+        return Ok(content.to_owned());
+    }
+    Ok(doc.render())
+}
+
+fn scalar_quote_field(key: &str) -> bool {
+    matches!(
+        key,
+        "name"
+            | "description"
+            | "license"
+            | "compatibility"
+            | "allowed-tools"
+            | "allowed_tools"
+            | "argument-hint"
+            | "argument_hint"
+            | "when-to-use"
+            | "when_to_use"
+    )
+}
+
+fn quote_scalar_chunk(raw: &str) -> Option<String> {
+    let lines = split_kept_lines(raw);
+    if lines.len() != 1 {
+        return None;
+    }
+    let (text, full) = lines[0];
+    let quoted = quote_plain_line(text)?;
+    let mut out = quoted;
+    out.push_str(line_ending(full, "\n"));
+    Some(out)
+}
+
+fn inline_comment_tail(rest: &str) -> &str {
+    let trimmed = rest.trim();
+    let value = strip_yaml_inline_comment(trimmed);
+    match trimmed.get(value.len()..) {
+        Some(tail) => tail.trim(),
+        None => "",
+    }
+}
+
+fn quote_plain_line(text: &str) -> Option<String> {
+    let trimmed = text.trim().trim_start_matches('\u{feff}');
+    let (key, rest) = trimmed.split_once(':')?;
+    let raw_value = strip_yaml_inline_comment(rest);
+    if raw_value.is_empty() || yaml_block_scalar_style(raw_value).is_some() {
+        return None;
+    }
+    if !yaml_plain_scalar_needs_quotes(raw_value) {
+        return None;
+    }
+    let key = key.trim();
+    if key.is_empty() {
+        return None;
+    }
+    let mut line = format!("{key}: {}", quote_yaml_double(raw_value.trim()));
+    let comment = inline_comment_tail(rest);
+    if !comment.is_empty() {
+        line.push(' ');
+        line.push_str(comment);
+    }
+    Some(line)
+}
+
+fn quote_metadata_chunk(raw: &str) -> Result<String, String> {
+    let lines = split_kept_lines(raw);
+    if lines.is_empty() {
+        return Ok(raw.to_owned());
+    }
+    let (text, full) = lines[0];
+    let inline = metadata_inline_value(text);
+    if inline.starts_with('{') {
+        let rewritten = quote_flow_metadata_line(text)?;
+        if rewritten == text {
+            return Ok(raw.to_owned());
+        }
+        let mut out = rewritten;
+        out.push_str(line_ending(full, "\n"));
+        for (_, rest) in lines.iter().skip(1) {
+            out.push_str(rest);
+        }
+        return Ok(out);
+    }
+    if !inline.is_empty() {
+        return Ok(raw.to_owned());
+    }
+    let mut out = String::new();
+    out.push_str(full);
+    let body = &lines[1..];
+    let key_indent = first_metadata_key_indent(body);
+    let mut changed = false;
+    let mut index = 0;
+    while index < body.len() {
+        let (line_text, line_full) = body[index];
+        let at_map_indent = indented_field_key(line_text).is_some()
+            && key_indent.is_some_and(|indent| indent_width(line_text) == indent);
+        if at_map_indent && opens_block_scalar(body, index) {
+            let end = skip_deeper_than(body, index + 1, indent_width(line_text));
+            for (_, kept) in body.iter().take(end).skip(index) {
+                out.push_str(kept);
+            }
+            index = end;
+            continue;
+        }
+        if at_map_indent {
+            if let Some(quoted) = quote_metadata_value_line(line_text) {
+                changed = true;
+                out.push_str(&quoted);
+                out.push_str(line_ending(line_full, "\n"));
+                index += 1;
                 continue;
             }
         }
-        out.push_str(full);
+        out.push_str(line_full);
         index += 1;
     }
-    if !saw_open || !saw_close {
-        return Err("missing YAML frontmatter".to_owned());
+    if !changed {
+        return Ok(raw.to_owned());
     }
-    Ok(restore_opening_prefix(prefix, out))
+    Ok(out)
+}
+
+fn quote_metadata_value_line(text: &str) -> Option<String> {
+    if !line_is_indented(text) {
+        return None;
+    }
+    let indent = leading_ws(text);
+    let trimmed = text.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with('-') {
+        return None;
+    }
+    let (key, rest) = trimmed.split_once(':')?;
+    let raw_value = strip_yaml_inline_comment(rest);
+    if raw_value.is_empty() || yaml_block_scalar_style(raw_value).is_some() {
+        return None;
+    }
+    if !yaml_plain_scalar_needs_quotes(raw_value) {
+        return None;
+    }
+    let key = plain_metadata_key(key.trim());
+    let mut line = format!("{indent}{key}: {}", quote_yaml_double(raw_value.trim()));
+    let comment = inline_comment_tail(rest);
+    if !comment.is_empty() {
+        line.push(' ');
+        line.push_str(comment);
+    }
+    Some(line)
+}
+
+fn quote_flow_metadata_line(text: &str) -> Result<String, String> {
+    let trimmed = text.trim().trim_start_matches('\u{feff}');
+    let Some((_, rest)) = trimmed.split_once(':') else {
+        return Err("metadata must be a map".to_owned());
+    };
+    let (value, comment) = flow_value_and_comment(rest);
+    let Some(inner) = value
+        .strip_prefix('{')
+        .and_then(|body| body.strip_suffix('}'))
+    else {
+        return Err("metadata must be a map".to_owned());
+    };
+    let Some(pairs) = split_flow_pairs(inner) else {
+        return Err("metadata must be a map".to_owned());
+    };
+    let mut changed = false;
+    let mut kept = Vec::new();
+    for pair in pairs {
+        let Some((pair_key, pair_value)) = pair.split_once(':') else {
+            return Err("metadata must be a map".to_owned());
+        };
+        let raw_value = pair_value.trim();
+        if yaml_plain_scalar_needs_quotes(raw_value) {
+            changed = true;
+            kept.push(format!(
+                "{}: {}",
+                pair_key.trim(),
+                quote_yaml_double(raw_value)
+            ));
+        } else {
+            kept.push(pair.trim().to_owned());
+        }
+    }
+    if !changed {
+        return Ok(text.to_owned());
+    }
+    Ok(finish_flow_line(&kept.join(", "), comment))
+}
+
+fn flow_value_and_comment(rest: &str) -> (&str, &str) {
+    let trimmed = rest.trim();
+    let value = strip_yaml_inline_comment(trimmed);
+    let comment = match trimmed.get(value.len()..) {
+        Some(tail) => tail.trim(),
+        None => "",
+    };
+    (value, comment)
+}
+
+fn finish_flow_line(inner: &str, comment: &str) -> String {
+    let mut out = format!("metadata: {{{inner}}}");
+    if !comment.is_empty() {
+        out.push(' ');
+        out.push_str(comment);
+    }
+    out
 }
 
 fn metadata_key_ok(key: &str) -> Result<(), String> {
@@ -551,86 +915,66 @@ fn metadata_key_ok(key: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn rewrite_metadata_key(content: &str, key: &str, value: &str) -> Result<String, String> {
-    let (prefix, content) = opening_fence_parts(content);
-    let lines = split_kept_lines(content);
-    let ending = default_ending(&lines);
-    let mut out = String::new();
-    let mut in_frontmatter = false;
-    let mut saw_open = false;
-    let mut saw_close = false;
-    let mut saw_metadata = false;
-    let mut index = 0;
-    while index < lines.len() {
-        let (text, full) = lines[index];
-        if !in_frontmatter {
-            out.push_str(full);
-            if !saw_open && fence_line(text) {
-                saw_open = true;
-                in_frontmatter = true;
-            }
-            index += 1;
+/// Set one string key inside the `metadata` map of a markdown string.
+///
+/// Other metadata keys and the body stay. An indented or BOM opening
+/// fence is kept. A missing close is `missing YAML frontmatter`.
+/// This is the in-memory form of [`set_skill_metadata_field`].
+pub fn rewrite_metadata_key(content: &str, key: &str, value: &str) -> Result<String, String> {
+    metadata_key_ok(key)?;
+    edit_document(content, |doc| assign_metadata(doc, key, value))
+}
+
+fn assign_metadata(doc: &mut FmDoc, key: &str, value: &str) -> Result<(), String> {
+    let ending = doc.ending.clone();
+    for chunk in &mut doc.entries {
+        if chunk.key.as_deref() != Some("metadata") {
             continue;
         }
-        if fence_line(text) {
-            saw_close = true;
-            if !saw_metadata {
-                out.push_str("metadata:");
-                out.push_str(ending);
-                out.push_str("  ");
-                out.push_str(&render_field_line(key, value));
-                out.push_str(ending);
-            }
-            for (_, full_rest) in lines.iter().skip(index) {
-                out.push_str(full_rest);
-            }
-            break;
-        }
-        if top_level_field_key(text) == Some("metadata") {
-            let inline = metadata_inline_value(text);
-            if inline.is_empty() {
-                out.push_str(full);
-                let end = metadata_block_end(&lines, index + 1);
-                let block = rewrite_metadata_block(&lines[index + 1..end], key, value, ending)?;
-                out.push_str(&block);
-                saw_metadata = true;
-                index = end;
-                continue;
-            }
-            if inline.starts_with('{') {
-                let rewritten = rewrite_flow_metadata_line(text, key, value)?;
-                out.push_str(&rewritten);
-                out.push_str(line_ending(full, ending));
-                saw_metadata = true;
-                index += 1;
-                continue;
-            }
-            return Err("metadata must be a map".to_owned());
-        }
+        chunk.raw = rewrite_metadata_chunk(&chunk.raw, key, value, &ending)?;
+        return Ok(());
+    }
+    let mut raw = String::from("metadata:");
+    raw.push_str(&ending);
+    raw.push_str("  ");
+    raw.push_str(&render_field_line(key, value));
+    raw.push_str(&ending);
+    doc.entries.push(FmChunk {
+        key: Some("metadata".to_owned()),
+        raw,
+    });
+    Ok(())
+}
+
+fn rewrite_metadata_chunk(
+    raw: &str,
+    key: &str,
+    value: &str,
+    ending: &str,
+) -> Result<String, String> {
+    let lines = split_kept_lines(raw);
+    if lines.is_empty() {
+        return Err("metadata must be a map".to_owned());
+    }
+    let (text, full) = lines[0];
+    let inline = metadata_inline_value(text);
+    if inline.is_empty() {
+        let block = rewrite_metadata_block(&lines[1..], key, value, ending)?;
+        let mut out = String::new();
         out.push_str(full);
-        index += 1;
+        out.push_str(&block);
+        return Ok(out);
     }
-    if !saw_open || !saw_close {
-        return Err("missing YAML frontmatter".to_owned());
+    if inline.starts_with('{') {
+        let rewritten = rewrite_flow_metadata_line(text, key, value)?;
+        let mut out = rewritten;
+        out.push_str(line_ending(full, ending));
+        for (_, rest) in lines.iter().skip(1) {
+            out.push_str(rest);
+        }
+        return Ok(out);
     }
-    Ok(restore_opening_prefix(prefix, out))
-}
-
-fn opening_fence_parts(content: &str) -> (&str, &str) {
-    match opening_fence_prefix(content) {
-        Some((prefix, rest)) => (prefix, rest),
-        None => ("", content),
-    }
-}
-
-fn restore_opening_prefix(prefix: &str, text: String) -> String {
-    if prefix.is_empty() {
-        return text;
-    }
-    let mut out = String::with_capacity(prefix.len() + text.len());
-    out.push_str(prefix);
-    out.push_str(&text);
-    out
+    Err("metadata must be a map".to_owned())
 }
 
 fn metadata_inline_value(text: &str) -> &str {
@@ -645,8 +989,43 @@ fn metadata_inline_value(text: &str) -> &str {
     rest
 }
 
-fn metadata_block_end(lines: &[(&str, &str)], start: usize) -> usize {
-    skip_field_tail(lines, start)
+fn first_metadata_key_indent(lines: &[(&str, &str)]) -> Option<usize> {
+    for (text, _) in lines {
+        if indented_field_key(text).is_some() {
+            return Some(indent_width(text));
+        }
+    }
+    None
+}
+
+fn opens_block_scalar(lines: &[(&str, &str)], index: usize) -> bool {
+    let text = lines[index].0;
+    let trimmed = text.trim().trim_start_matches('\u{feff}');
+    let Some((_, rest)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let raw = strip_yaml_inline_comment(rest);
+    if yaml_block_scalar_style(raw).is_some() {
+        return true;
+    }
+    if !raw.trim().is_empty() {
+        return false;
+    }
+    let key_indent = indent_width(text);
+    let mut next = index + 1;
+    while next < lines.len() {
+        let peek = lines[next].0;
+        let peek_trimmed = peek.trim();
+        if peek_trimmed.is_empty() || peek_trimmed.starts_with('#') {
+            next += 1;
+            continue;
+        }
+        if indent_width(peek) <= key_indent {
+            return false;
+        }
+        return yaml_block_scalar_style(strip_yaml_inline_comment(peek_trimmed)).is_some();
+    }
+    false
 }
 
 fn rewrite_metadata_block(
@@ -658,10 +1037,14 @@ fn rewrite_metadata_block(
     let mut out = String::new();
     let mut replaced = false;
     let mut sibling_indent = "  ".to_owned();
+    let key_indent = first_metadata_key_indent(lines);
     let mut index = 0;
     while index < lines.len() {
         let (text, full) = lines[index];
-        if let Some(found) = indented_field_key(text) {
+        let at_map_indent = indented_field_key(text).is_some()
+            && key_indent.is_some_and(|indent| indent_width(text) == indent);
+        if at_map_indent {
+            let found = indented_field_key(text).unwrap_or("");
             if plain_metadata_key(found) == key {
                 sibling_indent = leading_ws(text).to_owned();
                 out.push_str(&sibling_indent);
@@ -672,6 +1055,14 @@ fn rewrite_metadata_block(
                 continue;
             }
             sibling_indent = leading_ws(text).to_owned();
+            if opens_block_scalar(lines, index) {
+                let end = skip_deeper_than(lines, index + 1, indent_width(text));
+                for (_, kept) in lines.iter().take(end).skip(index) {
+                    out.push_str(kept);
+                }
+                index = end;
+                continue;
+            }
         }
         out.push_str(full);
         index += 1;
@@ -700,8 +1091,8 @@ fn rewrite_flow_metadata_line(text: &str, key: &str, value: &str) -> Result<Stri
     let Some((_, rest)) = trimmed.split_once(':') else {
         return Err("metadata must be a map".to_owned());
     };
-    let rest = rest.trim();
-    let Some(inner) = rest
+    let (flow, comment) = flow_value_and_comment(rest);
+    let Some(inner) = flow
         .strip_prefix('{')
         .and_then(|body| body.strip_suffix('}'))
     else {
@@ -727,7 +1118,7 @@ fn rewrite_flow_metadata_line(text: &str, key: &str, value: &str) -> Result<Stri
     if !found {
         kept.push(rendered);
     }
-    Ok(format!("metadata: {{{}}}", kept.join(", ")))
+    Ok(finish_flow_line(&kept.join(", "), comment))
 }
 
 fn split_flow_pairs(inner: &str) -> Option<Vec<&str>> {
@@ -860,41 +1251,6 @@ fn deeper_than_follows(lines: &[(&str, &str)], start: usize, key_indent: usize) 
     false
 }
 
-fn closing_fence_index(lines: &[(&str, &str)]) -> Option<usize> {
-    let mut in_frontmatter = false;
-    for (index, (text, _)) in lines.iter().enumerate() {
-        if !in_frontmatter {
-            in_frontmatter = fence_line(text);
-            continue;
-        }
-        if fence_line(text) {
-            return Some(index);
-        }
-    }
-    None
-}
-
-fn replace_markdown_body(content: &str, body: &str) -> Result<String, String> {
-    let lines = split_kept_lines(content);
-    let ending = default_ending(&lines);
-    let Some(close_at) = closing_fence_index(&lines) else {
-        return Err("missing YAML frontmatter".to_owned());
-    };
-    let mut out = String::new();
-    for (_, full) in lines.iter().take(close_at + 1) {
-        out.push_str(full);
-    }
-    if !out.ends_with('\n') {
-        out.push_str(ending);
-    }
-    out.push_str(ending);
-    out.push_str(body);
-    if !body.ends_with('\n') {
-        out.push_str(ending);
-    }
-    Ok(out)
-}
-
 fn split_kept_lines(content: &str) -> Vec<(&str, &str)> {
     let mut lines = Vec::new();
     let mut rest = content;
@@ -915,18 +1271,6 @@ fn split_kept_lines(content: &str) -> Vec<(&str, &str)> {
     lines
 }
 
-fn default_ending<'a>(lines: &[(&'a str, &'a str)]) -> &'a str {
-    for (_, full) in lines {
-        if full.ends_with("\r\n") {
-            return "\r\n";
-        }
-        if full.ends_with('\n') {
-            return "\n";
-        }
-    }
-    "\n"
-}
-
 fn line_ending<'a>(full: &'a str, fallback: &'a str) -> &'a str {
     if full.ends_with("\r\n") {
         "\r\n"
@@ -935,13 +1279,6 @@ fn line_ending<'a>(full: &'a str, fallback: &'a str) -> &'a str {
     } else {
         fallback
     }
-}
-
-fn fence_line(text: &str) -> bool {
-    if line_is_indented(text) {
-        return false;
-    }
-    yaml_fence_line_ok(text.trim_start_matches('\u{feff}'))
 }
 
 fn line_is_indented(text: &str) -> bool {
@@ -1094,8 +1431,10 @@ mod tests {
     #[cfg(unix)]
     use super::write_file_bytes;
     use super::{
-        SkillPackageWrite, commit_new_file, set_skill_frontmatter_field, set_skill_metadata_field,
-        set_skill_triggers, write_skill_package, write_skill_package_with,
+        SkillPackageWrite, commit_new_file, quote_plain_scalars, rewrite_frontmatter_field,
+        rewrite_metadata_key, rewrite_package_replace, rewrite_triggers,
+        set_skill_frontmatter_field, set_skill_metadata_field, set_skill_triggers,
+        write_skill_package, write_skill_package_with,
     };
     use crate::{SKILL_COMPATIBILITY_MAX_CHARS, SKILL_DESCRIPTION_MAX_CHARS, parse_skill};
     use std::io::Write;
@@ -2066,5 +2405,348 @@ mod tests {
             std::fs::read_to_string(&stolen).expect("stolen stays"),
             "secret\n"
         );
+    }
+
+    #[test]
+    fn rewrite_frontmatter_field_is_public_and_keeps_other_keys() {
+        let content = "---\nname: demo\ndescription: old\nlicense: MIT\n---\nbody\n";
+        let updated = rewrite_frontmatter_field(content, "description", "new").expect("rewrite");
+        assert!(updated.contains("description: new"), "{updated}");
+        assert!(updated.contains("license: MIT"), "{updated}");
+        assert!(updated.contains("body"), "{updated}");
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(skill.description, "new");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.content.trim(), "body");
+        assert_eq!(
+            content,
+            "---\nname: demo\ndescription: old\nlicense: MIT\n---\nbody\n"
+        );
+    }
+
+    #[test]
+    fn rewrite_metadata_key_sets_origin_on_a_string() {
+        let content = "---\nname: demo\ndescription: old\nlicense: MIT\n---\nbody\n";
+        let updated = rewrite_metadata_key(content, "origin", "community").expect("origin");
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.description, "old");
+        assert_eq!(skill.content.trim(), "body");
+    }
+
+    #[test]
+    fn rewrite_triggers_is_public_and_keeps_other_keys() {
+        let content = "\
+---
+name: demo
+description: old
+license: MIT
+triggers:
+  - git
+---
+body
+";
+        let updated = rewrite_triggers(content, &["ship", ""]).expect("triggers");
+        assert!(!content.contains("ship"));
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(skill.triggers, vec!["ship".to_owned(), "".to_owned()]);
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.content.trim(), "body");
+    }
+
+    #[test]
+    fn rewrite_package_replace_keeps_unset_fields() {
+        let content = "\
+---
+name: demo
+description: old
+license: MIT
+user-invocable: false
+---
+body
+";
+        let updated = rewrite_package_replace(
+            content,
+            "demo",
+            &SkillPackageWrite {
+                description: "new",
+                body: None,
+                user_invocable: None,
+                replace: true,
+            },
+        )
+        .expect("replace");
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(skill.description, "new");
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert!(!skill.user_invocable);
+        assert_eq!(skill.content.trim(), "body");
+        let open = "---\nname: demo\ndescription: old\n";
+        let err = rewrite_package_replace(
+            open,
+            "demo",
+            &SkillPackageWrite {
+                description: "new",
+                body: None,
+                user_invocable: None,
+                replace: true,
+            },
+        )
+        .expect_err("missing close");
+        assert_eq!(err, "missing YAML frontmatter");
+    }
+
+    #[test]
+    fn field_rewrite_uses_the_parsed_document() {
+        let content = "\
+---
+name: demo
+description: |
+  block line
+# keep me
+license: MIT
+metadata: {version: \"1\"}
+---
+body
+";
+        let before = parse_skill(content).expect("before");
+        let updated = rewrite_frontmatter_field(content, "license", "Apache-2.0").expect("license");
+        let skill = parse_skill(&updated).expect("after");
+        assert_eq!(skill.license.as_deref(), Some("Apache-2.0"));
+        assert_eq!(skill.description, before.description);
+        assert_eq!(skill.description, "block line");
+        assert!(updated.contains("# keep me"), "{updated}");
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+        let src = include_str!("write_skill.rs");
+        let gone = ["fn rewrite_frontmatter", "_lines"].join("");
+        assert!(
+            !src.contains(&gone),
+            "rewrite_frontmatter_lines must not stay a second fence scanner"
+        );
+    }
+
+    #[test]
+    fn quote_plain_scalars_repairs_every_boolean_field() {
+        let content = "\
+---
+name: off
+description: kept
+license: yes
+compatibility: null
+allowed-tools: on
+when-to-use: ~
+---
+body
+";
+        let updated = quote_plain_scalars(content).expect("quote");
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(skill.name, "off");
+        assert_eq!(skill.description, "kept");
+        assert_eq!(skill.license.as_deref(), Some("yes"));
+        assert_eq!(skill.compatibility.as_deref(), Some("null"));
+        assert_eq!(skill.allowed_tools.as_deref(), Some("on"));
+        assert_eq!(skill.when_to_use.as_deref(), Some("~"));
+        assert_eq!(skill.content.trim(), "body");
+
+        let meta = "\
+---
+name: demo
+description: kept
+metadata:
+  origin: yes
+  version: 1
+---
+body
+";
+        let quoted = quote_plain_scalars(meta).expect("meta");
+        let skill = parse_skill(&quoted).expect("parse meta");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("yes")
+        );
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+
+        let already = "---\nname: demo\ndescription: \"yes\"\n---\nbody\n";
+        assert_eq!(quote_plain_scalars(already).expect("already"), already);
+
+        let open = "---\nname: demo\ndescription: yes\n";
+        let err = quote_plain_scalars(open).expect_err("open");
+        assert_eq!(err.to_string(), "missing YAML frontmatter");
+
+        let triggers = "---\nname: demo\ndescription: kept\ntriggers: yes\n---\nbody\n";
+        assert_eq!(quote_plain_scalars(triggers).expect("triggers"), triggers);
+        let skill = parse_skill(triggers).expect("triggers stay one item");
+        assert_eq!(skill.triggers, vec!["yes".to_owned()]);
+    }
+
+    #[test]
+    fn metadata_block_body_is_not_a_key() {
+        let content = "\
+---
+name: demo
+description: kept
+metadata:
+  notes: |
+    origin: community
+---
+body
+";
+        let updated = rewrite_metadata_key(content, "origin", "stamped").expect("origin");
+        assert!(
+            updated.contains("    origin: community"),
+            "block text must stay: {updated}"
+        );
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("stamped")
+        );
+        assert_eq!(
+            skill.metadata.get("notes").map(String::as_str),
+            Some("origin: community")
+        );
+
+        let quoted = "\
+---
+name: demo
+description: kept
+metadata:
+  notes: |
+    status: yes
+---
+body
+";
+        assert_eq!(quote_plain_scalars(quoted).expect("quote block"), quoted);
+
+        let next_header = "\
+---
+name: demo
+description: kept
+metadata:
+  notes:
+    |
+    origin: community
+---
+body
+";
+        let updated = rewrite_metadata_key(next_header, "origin", "stamped").expect("next header");
+        assert!(
+            updated.contains("    origin: community"),
+            "next-line block text must stay: {updated}"
+        );
+        let skill = parse_skill(&updated).expect("parse next header");
+        assert_eq!(
+            skill.metadata.get("notes").map(String::as_str),
+            Some("origin: community")
+        );
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("stamped")
+        );
+        let next_bool = "\
+---
+name: demo
+description: kept
+metadata:
+  notes:
+    |
+    status: yes
+---
+body
+";
+        assert_eq!(
+            quote_plain_scalars(next_bool).expect("quote next header"),
+            next_bool
+        );
+    }
+
+    #[test]
+    fn flow_metadata_keeps_an_inline_comment() {
+        let content = "\
+---
+name: demo
+description: kept
+metadata: {version: \"1\"} # note
+---
+body
+";
+        let updated = rewrite_metadata_key(content, "origin", "community").expect("origin");
+        assert!(
+            updated.lines().any(|line| {
+                line.trim() == "metadata: {version: \"1\", origin: community} # note"
+            }),
+            "comment must stay on the flow map line: {updated}"
+        );
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(skill.metadata.get("version").map(String::as_str), Some("1"));
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("community")
+        );
+        assert_eq!(quote_plain_scalars(content).expect("unchanged"), content);
+    }
+
+    #[test]
+    fn quote_plain_scalar_keeps_the_inline_comment() {
+        let content = "---\nname: demo\ndescription: kept\nlicense: yes # spdx\n---\nbody\n";
+        let updated = quote_plain_scalars(content).expect("quote");
+        assert!(updated.contains("license: \"yes\" # spdx"), "{updated}");
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(skill.license.as_deref(), Some("yes"));
+
+        let meta = "\
+---
+name: demo
+description: kept
+metadata:
+  origin: yes # src
+---
+body
+";
+        let quoted = quote_plain_scalars(meta).expect("quote origin");
+        assert!(
+            quoted
+                .lines()
+                .any(|line| line.trim() == "origin: \"yes\" # src"),
+            "{quoted}"
+        );
+        let skill = parse_skill(&quoted).expect("parse origin");
+        assert_eq!(
+            skill.metadata.get("origin").map(String::as_str),
+            Some("yes")
+        );
+    }
+
+    #[test]
+    fn rewrite_quotes_a_unicode_line_break() {
+        let value = "before\u{2028}allowed-tools: Read";
+        let content = "---\nname: demo\ndescription: old\n---\nbody\n";
+        let updated = rewrite_frontmatter_field(content, "description", value).expect("rewrite");
+        let field = updated
+            .lines()
+            .find(|line| line.starts_with("description:"))
+            .expect("description");
+        assert!(field.starts_with("description: \""), "{field}");
+        assert!(field.contains("\\u2028"), "{field}");
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(skill.description, value);
+        assert!(skill.allowed_tools.is_none(), "{skill:?}");
+    }
+
+    #[test]
+    fn quote_boolean_description_scalar_makes_parse_skill_succeed() {
+        let input = "---\nname: demo\ndescription: yes\n---\nbody\n";
+        assert!(parse_skill(input).is_err());
+        let updated = quote_plain_scalars(input).expect("quote");
+        assert!(updated.contains("description: \"yes\""), "{updated}");
+        let skill = parse_skill(&updated).expect("parse");
+        assert_eq!(skill.description, "yes");
+        let empty = "---\nname: demo\ndescription:\n---\nbody\n";
+        let still = quote_plain_scalars(empty).expect("empty stays");
+        assert!(parse_skill(&still).is_err());
     }
 }
