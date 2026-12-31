@@ -5,8 +5,8 @@
 
 MSRV 1.85 (`rust-toolchain.toml`). No let-chains.
 
-`rust-toolchain.toml` installs rustfmt and clippy. The local gate also
-needs cargo-nextest, cargo-deny, and `gh`.
+`rust-toolchain.toml` installs rustfmt and clippy. `make check` also
+needs cargo-nextest and cargo-deny. Factory attach and `gh pr` need `gh`.
 Use prebuilt binaries. Do not `cargo install` those two on rustc 1.85
 (they need a newer compiler than this crate's MSRV).
 
