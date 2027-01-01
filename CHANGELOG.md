@@ -5,6 +5,14 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.1](https://github.com/craftbag/craftbag/compare/v0.10.0...v0.10.1) (2027-01-01)
+
+
+### Bug Fixes
+
+* **why:** do not claim auto-inject continued on a blocked row ([#541](https://github.com/craftbag/craftbag/issues/541)) ([c509afa](https://github.com/craftbag/craftbag/commit/c509afa91e6822614521b1c0f000b112474431c4))
+* **why:** name a quiet description on a vendor empty-trigger skill ([#539](https://github.com/craftbag/craftbag/issues/539)) ([abd13cc](https://github.com/craftbag/craftbag/commit/abd13ccda1eea3b8da9dcce7e33ffc875e2f5904))
+
 ## [0.10.0](https://github.com/craftbag/craftbag/compare/v0.9.0...v0.10.0) (2027-01-01)
 
 
