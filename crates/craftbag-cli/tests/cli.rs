@@ -7690,6 +7690,124 @@ fn list_empty_tree_hints_when_vendor_skills_dir_exists() {
     );
 }
 
+fn project_with_only_cursor_skill() -> tempfile::TempDir {
+    let proj = tempfile::tempdir().expect("proj");
+    fs::create_dir_all(proj.path().join(".git")).expect("git");
+    let mine = proj.path().join(".cursor").join("skills").join("mine");
+    fs::create_dir_all(&mine).expect("mkdir");
+    fs::write(
+        mine.join("SKILL.md"),
+        "---\nname: mine\ndescription: d\n---\nMINE_BODY\n",
+    )
+    .expect("write");
+    proj
+}
+
+#[test]
+fn why_unknown_skill_hints_disabled_vendor() {
+    let proj = project_with_only_cursor_skill();
+    let (_home, mut cmd) = bin();
+    let out = cmd
+        .current_dir(proj.path())
+        .args(["why", "mine"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stdout.is_empty(),
+        "stdout must stay empty: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("unknown skill: mine"),
+        "why must say the name is unknown: {stderr}"
+    );
+    assert!(
+        stderr.contains("hint: .cursor/skills is present; pass --vendor cursor"),
+        "why miss must name the vendor flag: {stderr}"
+    );
+    assert!(
+        !stderr.contains("MINE_BODY") && !stderr.contains("--vendor claude"),
+        "hint must not load the body or name an absent vendor: {stderr}"
+    );
+
+    let (_home, mut json_cmd) = bin();
+    let json_out = json_cmd
+        .current_dir(proj.path())
+        .args(["why", "mine", "--json"])
+        .output()
+        .expect("run");
+    assert_eq!(json_out.status.code(), Some(2));
+    let json_err = String::from_utf8_lossy(&json_out.stderr);
+    assert!(
+        json_err.contains("unknown skill: mine") && !json_err.contains("hint:"),
+        "json why keeps the miss line and omits the hint: {json_err}"
+    );
+
+    let (_home, mut on) = bin();
+    let on_out = on
+        .current_dir(proj.path())
+        .args(["why", "mine", "--vendor", "cursor"])
+        .output()
+        .expect("run");
+    assert_eq!(
+        on_out.status.code(),
+        Some(0),
+        "stderr={}",
+        String::from_utf8_lossy(&on_out.stderr)
+    );
+    let on_err = String::from_utf8_lossy(&on_out.stderr);
+    let on_out_text = String::from_utf8_lossy(&on_out.stdout);
+    assert!(
+        on_out_text.contains("loaded\tmine\t") && !on_err.contains("hint:"),
+        "enabled vendor loads the skill and skips the hint: stdout={on_out_text} stderr={on_err}"
+    );
+}
+
+#[test]
+fn load_unknown_skill_hints_disabled_vendor() {
+    let proj = project_with_only_cursor_skill();
+    let (_home, mut cmd) = bin();
+    let out = cmd
+        .current_dir(proj.path())
+        .args(["load", "mine"])
+        .output()
+        .expect("run");
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        out.stdout.is_empty(),
+        "stdout must stay empty: {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("unknown skill: mine"),
+        "load must say the name is unknown: {stderr}"
+    );
+    assert!(
+        stderr.contains("hint: .cursor/skills is present; pass --vendor cursor"),
+        "load miss must name the vendor flag: {stderr}"
+    );
+    assert!(
+        !stderr.contains("MINE_BODY"),
+        "hint must not load the skill body: {stderr}"
+    );
+
+    let (_home, mut json_cmd) = bin();
+    let json_out = json_cmd
+        .current_dir(proj.path())
+        .args(["load", "mine", "--json"])
+        .output()
+        .expect("run");
+    assert_eq!(json_out.status.code(), Some(2));
+    let json_err = String::from_utf8_lossy(&json_out.stderr);
+    assert!(
+        json_err.contains("unknown skill: mine") && !json_err.contains("hint:"),
+        "json load keeps the miss line and omits the hint: {json_err}"
+    );
+}
+
 #[test]
 fn list_empty_tree_notes_stderr_keeps_stdout_empty() {
     let extra = tempfile::tempdir().expect("extra");
