@@ -15,7 +15,7 @@ Discover, list, load, and explain Agent Skills (`SKILL.md`) for CLI and MCP host
 
 ## What it does
 
-Craftbag walks project and home skill trees (`.agents`, plus optional vendor trees for Claude, Cursor, Grok, and Bline). It then:
+Craftbag walks project and home skill trees (`.agents`, plus optional vendor trees for Claude, Cursor, Grok, and Bline). It reads the skill folders already on disk. A registry is how you download a skill. Craftbag is how you list, check, and explain that copy. It then:
 
 - catalogs skills (`list`)
 - prints one skill body (`load`), or heading keys / one heading (`load --outline`, `load --section KEY`)
@@ -23,6 +23,8 @@ Craftbag walks project and home skill trees (`.agents`, plus optional vendor tre
 - checks a package (`validate`)
 
 The same operations exist over MCP stdio (`skills_list`, `skills_load`, `skills_why`, `skills_validate`). Hosts can filter, rank, and load skills without taking a dependency on any one agent product.
+
+`.agents/skills` is the shared folder. Claude Code reads `.claude/skills` and does not read `.agents/skills`. Cursor also has `.cursor/skills`. Grok has `.grok/skills`. Bline has `.bline/skills`. Those four stay out of the walk until you pass `--vendor`.
 
 ## Install
 
@@ -67,7 +69,46 @@ MSRV is 1.85.
 
 ## Getting started
 
-Default `list` walks cwd-to-git `.agents/skills` and `$HOME/.agents/skills`. Claude, Cursor, Grok, and Bline trees stay out of that walk until you pass `--vendor`. When `.cursor/skills` (or the matching directory for another vendor) is present and that vendor is off, the empty list names the flag: `hint: .cursor/skills is present; pass --vendor cursor`. This clone has no project `.agents`. When the `.agents` directories are absent, `craftbag list` exits 0 and says no skills were found. `craftbag new NAME` writes `.agents/skills/NAME/SKILL.md` with a matching name and a placeholder description. Point `--path` at the demo tree (same catalog as the demo GIF):
+Default `list` walks cwd-to-git `.agents/skills` and `$HOME/.agents/skills`. In a project that already has skills there:
+
+```bash
+craftbag list --catalog
+craftbag load NAME
+craftbag why NAME --context "format this SQL"
+craftbag validate ./path/to/my-skill
+```
+
+A skill in that folder with no `triggers` is always active. `why` still says when the description shares no words with the context. That is the usual reason Claude Code never picks the skill: it chooses from the description, and the description says what the skill does but not when to use it.
+
+```
+activation	sql-format	injected	selected for auto-inject; description shares no words with the context
+```
+
+A skill that lists triggers is selected only when one trigger matches:
+
+```
+activation	review-pr	no_trigger_match	no trigger matched the context
+```
+
+`user-invocable: false` only hides the slash command. The skill can still be selected. The activation detail says so.
+
+Claude, Cursor, Grok, or Bline trees are opt-in:
+
+```bash
+craftbag list --vendor claude --catalog
+```
+
+When `.cursor/skills` (or the matching directory for another vendor) is present and that vendor is off, the empty list names the flag: `hint: .cursor/skills is present; pass --vendor cursor`.
+
+`validate` takes the package directory that contains `SKILL.md`. `validate --strict` rejects unknown frontmatter keys. Without that flag, unknown keys stay so a host extension still loads. An underscore alias still validates, and the next line names the hyphen key Claude Code reads. `skill.md` still validates, and the next line names the file Claude Code looks for. The first line stays `ok` plus the name.
+
+```
+ok	demo
+key allowed_tools is accepted here; Claude Code reads allowed-tools
+loaded skill.md; Claude Code looks for SKILL.md
+```
+
+This clone has no project `.agents`. When the `.agents` directories are absent, `craftbag list` exits 0 and says no skills were found. `craftbag new NAME` writes `.agents/skills/NAME/SKILL.md` with a matching name and a placeholder description. Point `--path` at the demo tree (same catalog as the demo GIF):
 
 ```bash
 git clone https://github.com/craftbag/craftbag
@@ -80,26 +121,11 @@ craftbag why review-pr --no-implicit-roots --path demo/workspace/.agents/skills 
 craftbag validate demo/workspace/.agents/skills/review-pr
 ```
 
-`--section review-a-pull-request` passes the outline key. `--outline` prints that key before the heading `Review a pull request`. `validate` takes the package directory that contains `SKILL.md`, here `demo/workspace/.agents/skills/review-pr`. `validate --strict` rejects unknown frontmatter keys; without that flag, unknown keys stay so a host extension still loads. An underscore alias such as `allowed_tools` still validates, and the note names the hyphen key Claude Code reads (`allowed-tools`). `skill.md` still validates, and the note names `SKILL.md`. The collection folder `demo/workspace/.agents/skills` has no `SKILL.md` of its own, so `validate` on it exits 1 with `directory is not a skill package (no SKILL.md)`. `list --path` on that folder still lists the packages inside it.
+`--section review-a-pull-request` passes the outline key. `--outline` prints that key before the heading `Review a pull request`. `validate` on `demo/workspace/.agents/skills/review-pr` checks that package. The collection folder `demo/workspace/.agents/skills` has no `SKILL.md` of its own, so `validate` on it exits 1 with `directory is not a skill package (no SKILL.md)`. `list --path` on that folder still lists the packages inside it.
 
 `--path`, `--user-dir`, `--ignore`, and `validate` expand `~/` and `~\` themselves, because MCP and a quoted command have no shell. `~//name` and `~\\name` stay under your home directory, the same as `~/name`. A remainder that would replace your home directory is refused. That is an absolute path, a Windows drive written with a backslash such as `C:\Windows`, or a `..` that climbs past home (`~/../../Windows`). A parent that stays inside home still loads. A path that is not there is an unreadable skip and says the path does not exist. A symlink whose target is gone says dangling symlink. Explicit `/` and `/..` are roots you named. A padded `..` that collapses to `/`, such as `/tmp/ ..`, is refused.
 
 If `craftbag` is not on `PATH` yet, `cargo build -p craftbag-cli --locked` and use `./target/debug/craftbag` in those commands.
-
-In a project that already has skills under `.agents/skills`:
-
-```bash
-craftbag list --catalog
-craftbag load NAME
-craftbag why NAME --context review
-craftbag validate ./path/to/my-skill
-```
-
-Claude, Cursor, Grok, or Bline trees are opt-in:
-
-```bash
-craftbag list --vendor claude --catalog
-```
 
 ## Demo
 
@@ -139,7 +165,7 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-`implicit_roots` is on by default (cwd-to-git `.agents` and `$HOME/.agents`). Set it to `false` and put collection roots in `paths` for leftover-only hosts. `format_load_view` can print an outline or one heading instead of the whole body.
+`implicit_roots` is on by default (cwd-to-git `.agents` and `$HOME/.agents`). Set it to `false` and put collection roots in `paths` for leftover-only hosts. `format_load_view` can print an outline or one heading instead of the whole body. `parse_skill` sets `SkillSource::Community` when `metadata.origin` is `community` in any ASCII case. `write_skill_package_with` writes the other frontmatter fields. `None` keeps the previous value on replace. The field list is on [docs.rs](https://docs.rs/craftbag).
 
 ## Contributing
 
