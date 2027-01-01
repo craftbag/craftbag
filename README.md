@@ -89,6 +89,12 @@ craftbag load NAME --vendor claude
 craftbag why NAME --vendor claude --context "format this SQL"
 ```
 
+A Claude, Cursor, or Grok skill with no triggers is not injected. For one named `sql-format` whose description is "Formats SQL queries", that `why` command prints:
+
+```
+activation	sql-format	vendor_empty_triggers	vendor source with empty triggers is not always-active; description shares no words with the context
+```
+
 When `.cursor/skills` (or the matching directory for another vendor) is present and that vendor is off, an empty `list` prints `hint: .cursor/skills is present; pass --vendor cursor`. An unknown `why` or `load` name prints the same hint.
 
 This clone has no project `.agents`. When the `.agents` directories are absent, `craftbag list` exits 0 and says no skills were found. `craftbag new NAME` writes `.agents/skills/NAME/SKILL.md` with a matching name and a placeholder description. Point `--path` at the demo tree (same catalog as the demo GIF):

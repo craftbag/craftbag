@@ -248,9 +248,11 @@ pub fn format_why_text(report: &WhyReport) -> String {
 /// `metadata` (same keys as list JSON / list XML).
 /// Does not take [`crate::DiscoveryOptions`], so disabled-by-name and
 /// vendor denylist are not activation reasons.
-/// An always-active row says when the description shares no words with
-/// the context. `user_invocable: false` hides the slash command and does
-/// not stop auto-inject.
+/// An always-active row, and a Claude, Cursor, or Grok row that is not
+/// injected because `triggers` is empty, says when the description
+/// shares no words with the context. That vendor row stays not injected.
+/// `user_invocable: false` hides the slash command and does not stop
+/// auto-inject.
 pub fn why(
     report: &DiscoveryReport,
     query: Option<&str>,
@@ -393,11 +395,12 @@ fn finish(
     detail: &str,
 ) -> ActivationDecision {
     let mut detail = detail.to_owned();
-    if reason == ActivationReason::Injected
-        && skill.triggers.is_empty()
+    let quiet_description = skill.triggers.is_empty()
         && !context_lower.is_empty()
         && description_context_word_score(skill, context_lower) == 0
-    {
+        && (reason == ActivationReason::Injected
+            || reason == ActivationReason::VendorEmptyTriggers);
+    if quiet_description {
         detail.push_str("; description shares no words with the context");
     }
     if !skill.user_invocable {
@@ -856,6 +859,55 @@ mod tests {
         };
         let hit = why(&report, None, Some("format this SQL"), None);
         assert_eq!(hit.activation[0].reason, ActivationReason::Injected);
+        assert!(
+            !hit.activation[0]
+                .detail
+                .contains("description shares no words with the context"),
+            "{}",
+            hit.activation[0].detail
+        );
+    }
+
+    #[test]
+    fn why_vendor_empty_triggers_says_when_the_description_shares_no_words() {
+        let mut quiet = Skill::new("sql-format", "Formats SQL queries", "body");
+        quiet.source = SkillSource::Vendor {
+            name: "claude".to_owned(),
+        };
+        let report = DiscoveryReport {
+            skills: vec![quiet],
+            skips: vec![],
+        };
+        let quiet_why = why(&report, None, Some("format this SQL"), None);
+        assert_eq!(
+            quiet_why.activation[0].reason,
+            ActivationReason::VendorEmptyTriggers
+        );
+        assert!(
+            quiet_why.activation[0].detail.contains("not always-active")
+                && quiet_why.activation[0]
+                    .detail
+                    .contains("description shares no words with the context"),
+            "{}",
+            quiet_why.activation[0].detail
+        );
+        let mut loud = Skill::new(
+            "sql-format",
+            "Use when the user asks to format a query",
+            "body",
+        );
+        loud.source = SkillSource::Vendor {
+            name: "claude".to_owned(),
+        };
+        let report = DiscoveryReport {
+            skills: vec![loud],
+            skips: vec![],
+        };
+        let hit = why(&report, None, Some("format this SQL"), None);
+        assert_eq!(
+            hit.activation[0].reason,
+            ActivationReason::VendorEmptyTriggers
+        );
         assert!(
             !hit.activation[0]
                 .detail

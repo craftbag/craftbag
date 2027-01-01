@@ -407,6 +407,12 @@ fn readme_names_the_product_and_is_path_filtered() {
         "Getting started must put --vendor on why, not only on list"
     );
     assert!(
+        readme.contains(
+            "vendor source with empty triggers is not always-active; description shares no words with the context"
+        ),
+        "the Claude why sample must keep the description clause and stay not injected"
+    );
+    assert!(
         readme.contains("An unknown `why` or `load` name prints the same hint."),
         "the vendor hint must cover why and load, not only an empty list"
     );
