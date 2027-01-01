@@ -5,6 +5,19 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0](https://github.com/craftbag/craftbag/compare/v0.9.0...v0.10.0) (2027-01-01)
+
+
+### Bug Fixes
+
+* **cli:** hint a disabled vendor when why or load misses a name ([#536](https://github.com/craftbag/craftbag/issues/536)) ([fb2a621](https://github.com/craftbag/craftbag/commit/fb2a621bee2ab6042db6713ce97328e874de6db2))
+* **skill:** round-trip writes and explain silent skill misses ([#533](https://github.com/craftbag/craftbag/issues/533)) ([14bac96](https://github.com/craftbag/craftbag/commit/14bac968e15b7a41f6228d68d7af42ccefe244ea))
+
+
+### Miscellaneous Chores
+
+* release 0.10.0 ([#538](https://github.com/craftbag/craftbag/issues/538)) ([d162674](https://github.com/craftbag/craftbag/commit/d162674b85d68e264e4762e5f07c5fab20b6b0cd))
+
 ## [0.9.0](https://github.com/craftbag/craftbag/compare/v0.8.0...v0.9.0) (2026-12-31)
 
 
