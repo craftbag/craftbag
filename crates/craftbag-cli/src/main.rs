@@ -222,7 +222,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             args,
             discovery,
         } => {
-            let report = discover_cwd(&discovery)?;
+            let (cwd, opts) = discovery_opts(&discovery)?;
+            let report = discover(&cwd, &opts);
             match find_skill_by_name(&report.skills, &name) {
                 Some(skill) => {
                     let view = if outline {
@@ -275,6 +276,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                         writeln_stdout(
                             &serde_json::to_string_pretty(&miss).map_err(|e| e.to_string())?,
                         )?;
+                    } else if miss.is_not_found() {
+                        write_disabled_vendor_hints(&cwd, &opts);
                     }
                     Ok(ExitCode::from(2))
                 }
@@ -297,6 +300,8 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     writeln_stdout(
                         &serde_json::to_string_pretty(&miss).map_err(|e| e.to_string())?,
                     )?;
+                } else if miss.is_not_found() {
+                    write_disabled_vendor_hints(&cwd, &opts);
                 }
                 return Ok(ExitCode::from(2));
             }
@@ -434,6 +439,10 @@ fn write_empty_tree_note(cwd: &std::path::Path, opts: &DiscoveryOptions) {
             "hint: a skill is a directory containing SKILL.md; pass --path DIR for a collection root"
         );
     }
+    write_disabled_vendor_hints(cwd, opts);
+}
+
+fn write_disabled_vendor_hints(cwd: &std::path::Path, opts: &DiscoveryOptions) {
     for name in present_disabled_vendors(cwd, opts) {
         let _ = writeln!(
             io::stderr(),
@@ -474,9 +483,4 @@ fn refuse_new_dir(path: &std::path::Path) -> Result<(), String> {
         }
     }
     Ok(())
-}
-
-fn discover_cwd(discovery: &DiscoveryArgs) -> Result<craftbag::DiscoveryReport, String> {
-    let (cwd, opts) = discovery_opts(discovery)?;
-    Ok(discover(&cwd, &opts))
 }
