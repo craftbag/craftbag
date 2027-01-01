@@ -251,8 +251,8 @@ pub fn format_why_text(report: &WhyReport) -> String {
 /// An always-active row, and a Claude, Cursor, or Grok row that is not
 /// injected because `triggers` is empty, says when the description
 /// shares no words with the context. That vendor row stays not injected.
-/// `user_invocable: false` hides the slash command and does not stop
-/// auto-inject.
+/// `user_invocable: false` hides the slash command. The detail says it
+/// does not stop auto-inject only when the row was actually injected.
 pub fn why(
     report: &DiscoveryReport,
     query: Option<&str>,
@@ -404,9 +404,10 @@ fn finish(
         detail.push_str("; description shares no words with the context");
     }
     if !skill.user_invocable {
-        detail.push_str(
-            "; user_invocable is false; that hides the slash command and does not stop auto-inject",
-        );
+        detail.push_str("; user_invocable is false; that hides the slash command");
+        if reason == ActivationReason::Injected {
+            detail.push_str(" and does not stop auto-inject");
+        }
     }
     ActivationDecision {
         name: skill.name.clone(),
@@ -914,6 +915,26 @@ mod tests {
                 .contains("description shares no words with the context"),
             "{}",
             hit.activation[0].detail
+        );
+        let mut hidden = Skill::new("sql-format", "Formats SQL queries", "body");
+        hidden.user_invocable = false;
+        hidden.source = SkillSource::Vendor {
+            name: "claude".to_owned(),
+        };
+        let report = DiscoveryReport {
+            skills: vec![hidden],
+            skips: vec![],
+        };
+        let hidden_why = why(&report, None, Some("format this SQL"), None);
+        assert_eq!(
+            hidden_why.activation[0].reason,
+            ActivationReason::VendorEmptyTriggers
+        );
+        let hidden_detail = &hidden_why.activation[0].detail;
+        assert!(
+            hidden_detail.contains("hides the slash command")
+                && !hidden_detail.contains("does not stop auto-inject"),
+            "{hidden_detail}"
         );
     }
 
